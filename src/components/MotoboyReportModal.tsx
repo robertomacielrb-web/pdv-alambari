@@ -24,7 +24,7 @@ import {
   Coins,
   Receipt
 } from 'lucide-react';
-import { format, parseISO, subDays } from 'date-fns';
+import { format, parseISO, subDays, isValid } from 'date-fns';
 import { executePrint } from '../lib/printHelper';
 import { useStoreSettings } from '../contexts/StoreSettingsContext';
 
@@ -80,7 +80,8 @@ export default function MotoboyReportModal({
 
   // Filters
   const [periodFilter, setPeriodFilter] = useState<'hoje' | 'caixa_atual' | 'ontem' | '7dias' | 'custom'>('hoje');
-  const [customDate, setCustomDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
+  const [startDate, setStartDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
+  const [endDate, setEndDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
   const [searchTerm, setSearchTerm] = useState('');
   const [motoboyName, setMotoboyName] = useState('');
   const [motoboyPhone, setMotoboyPhone] = useState('');
@@ -130,10 +131,10 @@ export default function MotoboyReportModal({
     return () => unsubscribe();
   }, [isOpen]);
 
-  // Reset exclusions when the user changes main date
+  // Reset exclusions when the user changes main date or range
   useEffect(() => {
     setExcludedOrderIds(new Set());
-  }, [periodFilter, customDate]);
+  }, [periodFilter, startDate, endDate]);
 
   const showNotification = (msg: string) => {
     setSuccessToast(msg);
@@ -141,6 +142,14 @@ export default function MotoboyReportModal({
       setSuccessToast(null);
     }, 3500);
   };
+
+  // Normalized date range bounds (handles cases where user clears or inverts dates)
+  const normalizedRange = useMemo(() => {
+    const fallback = format(new Date(), 'yyyy-MM-dd');
+    const s = startDate || endDate || fallback;
+    const e = endDate || startDate || fallback;
+    return s <= e ? { from: s, to: e } : { from: e, to: s };
+  }, [startDate, endDate]);
 
   // Filter orders by period and search
   const filteredOrders = useMemo(() => {
@@ -157,7 +166,12 @@ export default function MotoboyReportModal({
 
       const orderDateStr = order.closedAt || order.createdAt;
       const orderDate = orderDateStr ? parseISO(orderDateStr) : null;
-      const orderDayStr = orderDateStr ? orderDateStr.split('T')[0] : '';
+      const orderDayStr =
+        orderDate && isValid(orderDate)
+          ? format(orderDate, 'yyyy-MM-dd')
+          : orderDateStr
+          ? orderDateStr.split('T')[0]
+          : '';
 
       // 1. Period filter
       if (periodFilter === 'hoje') {
@@ -167,9 +181,11 @@ export default function MotoboyReportModal({
       } else if (periodFilter === 'ontem') {
         if (orderDayStr !== yesterdayStr) return false;
       } else if (periodFilter === '7dias') {
-        if (!orderDate || orderDate < sevenDaysAgo) return false;
+        if (!orderDate || !isValid(orderDate) || orderDate < sevenDaysAgo) return false;
       } else if (periodFilter === 'custom') {
-        if (orderDayStr !== customDate) return false;
+        if (!orderDayStr || orderDayStr < normalizedRange.from || orderDayStr > normalizedRange.to) {
+          return false;
+        }
       }
 
       // 2. Search filter
@@ -187,7 +203,7 @@ export default function MotoboyReportModal({
 
       return true;
     });
-  }, [orders, periodFilter, customDate, currentSessionId, searchTerm]);
+  }, [orders, periodFilter, normalizedRange, currentSessionId, searchTerm]);
 
   // Active orders selected to be included in the fee report / WhatsApp / Print
   const activeOrders = useMemo(() => {
@@ -254,21 +270,40 @@ export default function MotoboyReportModal({
     }
   };
 
+  const isMultiDayPeriod =
+    periodFilter === '7dias' ||
+    (periodFilter === 'custom' && normalizedRange.from !== normalizedRange.to);
+
+  const getPeriodDisplayLabel = () => {
+    if (periodFilter === 'hoje') {
+      return format(new Date(), 'dd/MM/yyyy');
+    }
+    if (periodFilter === 'ontem') {
+      return format(subDays(new Date(), 1), 'dd/MM/yyyy');
+    }
+    if (periodFilter === 'caixa_atual') {
+      return `Caixa Atual (${format(new Date(), 'dd/MM/yyyy')})`;
+    }
+    if (periodFilter === '7dias') {
+      return `${format(subDays(new Date(), 7), 'dd/MM/yyyy')} até ${format(new Date(), 'dd/MM/yyyy')}`;
+    }
+    if (periodFilter === 'custom') {
+      const fromFormatted = format(parseISO(normalizedRange.from), 'dd/MM/yyyy');
+      const toFormatted = format(parseISO(normalizedRange.to), 'dd/MM/yyyy');
+      return fromFormatted === toFormatted ? fromFormatted : `${fromFormatted} até ${toFormatted}`;
+    }
+    return format(new Date(), 'dd/MM/yyyy');
+  };
+
   // Generate WhatsApp text for motoboy - ONLY DELIVERY FEES
   const generateWhatsAppMessage = () => {
-    const displayDate = periodFilter === 'hoje'
-      ? format(new Date(), 'dd/MM/yyyy')
-      : periodFilter === 'ontem'
-      ? format(subDays(new Date(), 1), 'dd/MM/yyyy')
-      : periodFilter === 'custom'
-      ? format(parseISO(customDate), 'dd/MM/yyyy')
-      : format(new Date(), 'dd/MM/yyyy');
+    const displayDate = getPeriodDisplayLabel();
 
     let msg = `🛵 *${(storeName || 'ALAMBARI DEFUMADOS').toUpperCase()} - RELATÓRIO DE TAXAS DO MOTOBOY* 🛵\n`;
     if (motoboyName.trim()) {
       msg += `👤 *Motoboy:* ${motoboyName.trim()}\n`;
     }
-    msg += `📅 *Data:* ${displayDate}\n`;
+    msg += `📅 *${isMultiDayPeriod ? 'Período' : 'Data'}:* ${displayDate}\n`;
     msg += `📦 *Total de Corridas:* ${activeOrders.length}\n`;
     if (excludedOrderIds.size > 0) {
       msg += `ℹ️ _(${excludedOrderIds.size} entrega(s) desmarcada(s) deste fechamento)_\n`;
@@ -276,7 +311,11 @@ export default function MotoboyReportModal({
     msg += `\n📋 *TAXAS POR ENTREGA:*\n`;
 
     activeOrders.forEach((ord, index) => {
-      const timeStr = ord.closedAt || ord.createdAt ? format(parseISO(ord.closedAt || ord.createdAt), 'HH:mm') : '--:--';
+      const ordDate = ord.closedAt || ord.createdAt ? parseISO(ord.closedAt || ord.createdAt) : null;
+      const timeStr =
+        ordDate && isValid(ordDate)
+          ? format(ordDate, isMultiDayPeriod ? 'dd/MM HH:mm' : 'HH:mm')
+          : '--:--';
       const fee = Number(ord.deliveryFee || 0).toFixed(2).replace('.', ',');
       const reg = ord.deliveryRegion || ord.deliveryAddress || 'Entrega';
       const client = ord.customerName ? ` (${ord.customerName})` : '';
@@ -331,16 +370,14 @@ export default function MotoboyReportModal({
       return;
     }
 
-    const displayDate = periodFilter === 'hoje'
-      ? format(new Date(), 'dd/MM/yyyy')
-      : periodFilter === 'ontem'
-      ? format(subDays(new Date(), 1), 'dd/MM/yyyy')
-      : periodFilter === 'custom'
-      ? format(parseISO(customDate), 'dd/MM/yyyy')
-      : format(new Date(), 'dd/MM/yyyy');
+    const displayDate = getPeriodDisplayLabel();
 
     const deliveriesRows = activeOrders.map((ord, idx) => {
-      const timeStr = ord.closedAt || ord.createdAt ? format(parseISO(ord.closedAt || ord.createdAt), 'HH:mm') : '';
+      const ordDate = ord.closedAt || ord.createdAt ? parseISO(ord.closedAt || ord.createdAt) : null;
+      const timeStr =
+        ordDate && isValid(ordDate)
+          ? format(ordDate, isMultiDayPeriod ? 'dd/MM HH:mm' : 'HH:mm')
+          : '';
       const fee = Number(ord.deliveryFee || 0).toFixed(2).replace('.', ',');
 
       return `
@@ -393,7 +430,7 @@ export default function MotoboyReportModal({
         <div class="header center">
           <h2 style="margin: 0; font-size: 16px;">${(storeName || 'ALAMBARI DEFUMADOS').toUpperCase()}</h2>
           <div style="font-size: 13px; font-weight: bold; margin: 4px 0;">RELATÓRIO DE TAXAS DO MOTOBOY</div>
-          <div>Data: ${displayDate}</div>
+          <div>${isMultiDayPeriod ? 'Período' : 'Data'}: ${displayDate}</div>
           ${motoboyName ? `<div style="font-size: 13px; font-weight: bold; margin-top: 3px;">MOTOBOY: ${motoboyName.toUpperCase()}</div>` : ''}
         </div>
 
@@ -566,22 +603,52 @@ export default function MotoboyReportModal({
               <button
                 type="button"
                 onClick={() => setPeriodFilter('custom')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                   periodFilter === 'custom'
                     ? 'bg-orange-600 text-white shadow-xs'
                     : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-100'
                 }`}
               >
-                Data
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Por Período</span>
               </button>
 
               {periodFilter === 'custom' && (
-                <input
-                  type="date"
-                  value={customDate}
-                  onChange={(e) => setCustomDate(e.target.value)}
-                  className="px-2.5 py-1 text-xs font-bold border border-gray-300 rounded-lg bg-white outline-none focus:border-orange-500"
-                />
+                <div className="flex items-center gap-1.5 flex-wrap bg-white px-2.5 py-1 rounded-xl border border-orange-200 shadow-2xs">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-bold text-gray-500 uppercase">De:</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      max={endDate || undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStartDate(val);
+                        if (val && endDate && val > endDate) {
+                          setEndDate(val);
+                        }
+                      }}
+                      className="px-2 py-0.5 text-xs font-bold border border-gray-300 rounded-lg bg-gray-50 focus:bg-white outline-none focus:border-orange-500"
+                    />
+                  </div>
+                  <span className="text-[11px] font-bold text-gray-400">até</span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-bold text-gray-500 uppercase">Até:</span>
+                    <input
+                      type="date"
+                      value={endDate}
+                      min={startDate || undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEndDate(val);
+                        if (val && startDate && val < startDate) {
+                          setStartDate(val);
+                        }
+                      }}
+                      className="px-2 py-0.5 text-xs font-bold border border-gray-300 rounded-lg bg-gray-50 focus:bg-white outline-none focus:border-orange-500"
+                    />
+                  </div>
+                </div>
               )}
             </div>
 

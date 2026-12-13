@@ -91,10 +91,14 @@ export default function Configuracoes() {
     isCustomLogo,
     storeName,
     deliveryRegions: contextDeliveryRegions,
+    tablePrintKitchenOnly,
     updateLogo,
     resetLogo,
     updateSettings,
   } = useStoreSettings();
+
+  const [isSavingTablePrintOpt, setIsSavingTablePrintOpt] = useState(false);
+  const [tablePrintOptSaved, setTablePrintOptSaved] = useState(false);
 
   const [currentStoreName, setCurrentStoreName] = useState(storeName || 'Alambari Defumados');
   const [deliveryRegionsList, setDeliveryRegionsList] = useState<DeliveryRegion[]>(
@@ -1403,6 +1407,63 @@ export default function Configuracoes() {
                 <span className="text-gray-500">Comanda operacional para a cozinha/churrasqueira com SENHA/MESA em destaque, itens para preparo e observações.</span>
               </div>
             </label>
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-amber-200/70">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-white rounded-xl border border-amber-200">
+              <div className="flex items-start gap-3">
+                <div className="p-2 bg-amber-100 text-amber-700 rounded-lg shrink-0 mt-0.5">
+                  <Coffee className="w-4 h-4" />
+                </div>
+                <div className="text-xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-gray-900 text-sm">
+                      Imprimir somente a Via da Cozinha ao lançar pedido na Mesa
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                        tablePrintKitchenOnly
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-gray-100 text-gray-600'
+                      }`}
+                    >
+                      {tablePrintKitchenOnly ? 'Ativado' : 'Desativado'}
+                    </span>
+                    {tablePrintOptSaved && (
+                      <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" /> Salvo
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-gray-500 mt-1">
+                    Quando ativado, ao lançar ou salvar novos itens em uma mesa, imprime automaticamente apenas a comanda da cozinha (Via da Produção), sem imprimir a via do cliente.
+                  </p>
+                </div>
+              </div>
+
+              <label className="relative inline-flex items-center cursor-pointer shrink-0 self-end sm:self-center">
+                <input
+                  type="checkbox"
+                  checked={tablePrintKitchenOnly}
+                  disabled={isSavingTablePrintOpt}
+                  onChange={async (e) => {
+                    const nextVal = e.target.checked;
+                    setIsSavingTablePrintOpt(true);
+                    setTablePrintOptSaved(false);
+                    const res = await updateSettings({ tablePrintKitchenOnly: nextVal });
+                    setIsSavingTablePrintOpt(false);
+                    if (res.success) {
+                      setTablePrintOptSaved(true);
+                      setTimeout(() => setTablePrintOptSaved(false), 2500);
+                    } else {
+                      alert(res.error || 'Erro ao salvar configuração.');
+                    }
+                  }}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+              </label>
+            </div>
           </div>
         </div>
 

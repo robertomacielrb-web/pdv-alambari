@@ -15,6 +15,7 @@ import {
   Info
 } from 'lucide-react';
 import { useBluetoothPrinter } from '../contexts/BluetoothPrinterContext';
+import { useStoreSettings } from '../contexts/StoreSettingsContext';
 
 export default function BluetoothPrinterModal() {
   const {
@@ -36,6 +37,7 @@ export default function BluetoothPrinterModal() {
     isModalOpen,
     closeModal,
   } = useBluetoothPrinter();
+  const { tablePrintKitchenOnly, updateSettings } = useStoreSettings();
 
   const [testStatus, setTestStatus] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
@@ -285,6 +287,16 @@ export default function BluetoothPrinterModal() {
                   <span>2. Via da Produção</span>
                 </label>
               </div>
+
+              <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-amber-200 text-xs font-semibold text-gray-800 cursor-pointer hover:bg-amber-50/40">
+                <span>Somente Via da Cozinha ao lançar pedido na Mesa</span>
+                <input
+                  type="checkbox"
+                  checked={tablePrintKitchenOnly}
+                  onChange={(e) => updateSettings({ tablePrintKitchenOnly: e.target.checked })}
+                  className="w-4 h-4 text-amber-600 rounded shrink-0"
+                />
+              </label>
             </div>
           </div>
 

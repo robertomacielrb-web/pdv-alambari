@@ -10,6 +10,7 @@ export interface StoreSettingsData {
   whatsappNumber?: string;
   pixKey?: string;
   deliveryRegions?: DeliveryRegion[];
+  tablePrintKitchenOnly?: boolean;
   updatedAt?: string;
 }
 
@@ -20,6 +21,7 @@ interface StoreSettingsContextValue {
   whatsappNumber: string;
   pixKey: string;
   deliveryRegions: DeliveryRegion[];
+  tablePrintKitchenOnly: boolean;
   loading: boolean;
   updateLogo: (newLogo: string) => Promise<{ success: boolean; error?: string }>;
   resetLogo: () => Promise<{ success: boolean; error?: string }>;
@@ -29,14 +31,17 @@ interface StoreSettingsContextValue {
 export const DEFAULT_STORE_NAME = 'Alambari Defumados';
 export const DEFAULT_LOGO_URL = '/logo.png';
 const LOCAL_LOGO_CACHE_KEY = 'alambari_cached_logo_url';
+const LOCAL_TABLE_KITCHEN_ONLY_KEY = 'alambari_table_print_kitchen_only';
 
 const StoreSettingsContext = createContext<StoreSettingsContextValue | undefined>(undefined);
 
 export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [settings, setSettings] = useState<StoreSettingsData>(() => {
     let cachedLogo = '';
+    let cachedKitchenOnly = false;
     try {
       cachedLogo = localStorage.getItem(LOCAL_LOGO_CACHE_KEY) || '';
+      cachedKitchenOnly = localStorage.getItem(LOCAL_TABLE_KITCHEN_ONLY_KEY) === 'true';
     } catch {
       // ignore
     }
@@ -46,6 +51,7 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
       whatsappNumber: '',
       pixKey: '',
       deliveryRegions: DEFAULT_DELIVERY_REGIONS,
+      tablePrintKitchenOnly: cachedKitchenOnly,
     };
   });
   const [loading, setLoading] = useState(true);
@@ -58,6 +64,7 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
         if (docSnap.exists()) {
           const data = docSnap.data() as StoreSettingsData;
           const resolvedLogo = data.logoUrl?.trim() || DEFAULT_LOGO_URL;
+          const resolvedTableKitchenOnly = Boolean(data.tablePrintKitchenOnly);
           setSettings({
             storeName: data.storeName || DEFAULT_STORE_NAME,
             logoUrl: resolvedLogo,
@@ -66,6 +73,7 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
             deliveryRegions: Array.isArray(data.deliveryRegions)
               ? data.deliveryRegions
               : DEFAULT_DELIVERY_REGIONS,
+            tablePrintKitchenOnly: resolvedTableKitchenOnly,
             updatedAt: data.updatedAt,
           });
           try {
@@ -74,6 +82,7 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
             } else {
               localStorage.removeItem(LOCAL_LOGO_CACHE_KEY);
             }
+            localStorage.setItem(LOCAL_TABLE_KITCHEN_ONLY_KEY, String(resolvedTableKitchenOnly));
           } catch {
             // ignore
           }
@@ -163,6 +172,14 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
   const updateSettings = useCallback(
     async (newSettings: Partial<StoreSettingsData>): Promise<{ success: boolean; error?: string }> => {
       try {
+        if (typeof newSettings.tablePrintKitchenOnly === 'boolean') {
+          try {
+            localStorage.setItem(LOCAL_TABLE_KITCHEN_ONLY_KEY, String(newSettings.tablePrintKitchenOnly));
+          } catch {
+            // ignore
+          }
+          setSettings((prev) => ({ ...prev, tablePrintKitchenOnly: newSettings.tablePrintKitchenOnly }));
+        }
         const docRef = doc(db, 'settings', 'store');
         const payload = {
           ...newSettings,
@@ -192,6 +209,7 @@ export const StoreSettingsProvider: React.FC<{ children: React.ReactNode }> = ({
         whatsappNumber: settings.whatsappNumber || '',
         pixKey: settings.pixKey || '',
         deliveryRegions: settings.deliveryRegions || DEFAULT_DELIVERY_REGIONS,
+        tablePrintKitchenOnly: Boolean(settings.tablePrintKitchenOnly),
         loading,
         updateLogo,
         resetLogo,

@@ -543,7 +543,11 @@ export function formatProductionReceiptText(order: any): string {
   text += `--------------------------------\n`;
 
   for (const item of (order.items || [])) {
-    text += `${item.quantity}x ${item.name}\n`;
+    const isKg = item.unit === 'kg' || (item.name && item.name.toLowerCase().includes('/kg'));
+    const qtyLabel = isKg
+      ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')}kg`
+      : `${item.quantity}x`;
+    text += `${qtyLabel} ${item.name}\n`;
     if (item.observation) {
       text += `  *** OBS: ${item.observation}\n`;
     }

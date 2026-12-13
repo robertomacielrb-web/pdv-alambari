@@ -114,6 +114,7 @@
         "logoUrl": { "type": "string", "description": "Custom logo URL or base64 data URI" },
         "whatsappNumber": { "type": "string", "description": "WhatsApp contact number" },
         "pixKey": { "type": "string", "description": "PIX payment key" },
+        "tablePrintKitchenOnly": { "type": "boolean", "description": "Print only kitchen copy when launching a table order" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     }

@@ -33,11 +33,13 @@ import {
   Scale,
   Receipt,
   ChevronRight,
+  UtensilsCrossed,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { format } from "date-fns";
 import { executePrint } from "../lib/printHelper";
 import WeightModal, { formatKg, parseItemQuantity } from "../components/WeightModal";
+import { useStoreSettings } from "../contexts/StoreSettingsContext";
 
 interface Product {
   id: string;
@@ -107,10 +109,12 @@ export default function Mesas() {
   const [isWeighModalOpen, setIsWeighModalOpen] = useState(false);
   const [weighingCartItem, setWeighingCartItem] = useState<CartItem | null>(null);
 
+  const { tablePrintKitchenOnly } = useStoreSettings();
   const [tables, setTables] = useState<Table[]>([]);
   const [isAddTableModalOpen, setIsAddTableModalOpen] = useState(false);
   const [newTableNumber, setNewTableNumber] = useState("");
   const isSavingRef = useRef(false);
+  const initialCartSnapshotRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     // Get open cashier session
@@ -239,7 +243,7 @@ export default function Mesas() {
     setSelectedTable(tableNumber);
     const existingOrder = openTables.find((t) => t.tableNumber === tableNumber);
     if (existingOrder) {
-      setCart((existingOrder.items || []).map((item: any) => {
+      const normalizedItems = (existingOrder.items || []).map((item: any) => {
         const prod = products.find((p) => p.id === (item.id || item.productId));
         const isKg =
           item.unit === 'kg' ||
@@ -252,11 +256,18 @@ export default function Mesas() {
           unit: isKg ? 'kg' : 'unidade',
           quantity: qty,
         };
-      }));
+      });
+      const snapshot: Record<string, number> = {};
+      normalizedItems.forEach((item: any) => {
+        snapshot[item.id] = (snapshot[item.id] || 0) + (Number(item.quantity) || 0);
+      });
+      initialCartSnapshotRef.current = snapshot;
+      setCart(normalizedItems);
       setCustomerName(existingOrder.customerName || "");
       setCustomerPhone(existingOrder.customerPhone || "");
       setObservations(existingOrder.observations || "");
     } else {
+      initialCartSnapshotRef.current = {};
       setCart([]);
       setCustomerName("");
       setCustomerPhone("");
@@ -266,6 +277,7 @@ export default function Mesas() {
   };
 
   const closeTableModal = () => {
+    initialCartSnapshotRef.current = {};
     setSelectedTable(null);
     setCart([]);
     setCustomerName("");
@@ -451,6 +463,28 @@ export default function Mesas() {
     .filter((item) => item.unit !== "kg")
     .reduce((sum, item) => sum + parseItemQuantity(item.quantity), 0);
 
+  const getNewlyLaunchedItems = (itemsList: CartItem[]): CartItem[] => {
+    const snapshot = initialCartSnapshotRef.current || {};
+    const launched: CartItem[] = [];
+    for (const item of itemsList) {
+      const prevQty = snapshot[item.id] || 0;
+      const currentQty = Number(item.quantity) || 0;
+      if (currentQty > prevQty + 0.0001) {
+        const diffQty =
+          item.unit === "kg"
+            ? Math.round((currentQty - prevQty) * 1000) / 1000
+            : Math.round((currentQty - prevQty) * 100) / 100;
+        if (diffQty > 0) {
+          launched.push({
+            ...item,
+            quantity: diffQty,
+          });
+        }
+      }
+    }
+    return launched;
+  };
+
   const handleSaveTable = async (isAutoSave = false) => {
     if (!selectedTable) return;
 
@@ -463,6 +497,30 @@ export default function Mesas() {
     const currentTotal = Number(total) || 0;
 
     if (!isAutoSave) {
+      if (tablePrintKitchenOnly && currentCart.length > 0) {
+        const newlyLaunched = getNewlyLaunchedItems(currentCart);
+        if (newlyLaunched.length > 0) {
+          handlePrintKitchenOrder({
+            type: "mesa",
+            status: "open",
+            tableNumber: currentTableNumber,
+            customerName: currentCustomerName,
+            customerPhone: currentCustomerPhone,
+            observations: currentObservations,
+            items: newlyLaunched.map((item) => ({
+              productId: item.id || "unknown",
+              name: item.name || "Produto",
+              price: parsedPrice(item.price),
+              quantity: Number(item.quantity) || 1,
+              unit: item.unit || "unidade",
+              observation: item.observation || "",
+            })),
+            total: currentTotal,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+
       // Optimistic update
       setOpenTables(prev => {
         const index = prev.findIndex(t => t.tableNumber === currentTableNumber);
@@ -881,7 +939,124 @@ export default function Mesas() {
     executePrint(orderToPrint, content, { customerOnly: true });
   };
 
+  const handlePrintKitchenOrder = (order: any) => {
+    const productionItemsHtml = (order.items || [])
+      .map((item: any) => {
+        const isKg = item.unit === 'kg' || (item.name && item.name.toLowerCase().includes('/kg'));
+        const qtyText = isKg
+          ? `${Number(item.quantity).toFixed(3).replace('.', ',')} kg`
+          : `${item.quantity}x`;
+        return `
+      <tr>
+        <td style="padding: 10px 0; border-bottom: 1px dotted #000;">
+          <strong style="font-size: 18px;">${qtyText}</strong> <span style="font-size: 16px;">${item.name}</span>
+          ${item.observation ? `<br><span style="font-size: 14px; font-weight: bold; display: block; margin-top: 5px; padding: 4px; border: 2px solid #000;">Obs: ${item.observation}</span>` : ""}
+        </td>
+      </tr>
+    `;
+      })
+      .join("");
+
+    const content = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Cozinha - Mesa ${order.tableNumber}</title>
+          <style>
+            html, body { margin: 0; padding: 0; box-sizing: border-box; background: #fff; }
+            body { font-family: 'Courier New', Courier, monospace; width: 100%; max-width: 80mm; margin: 0 auto; padding: 10px; font-size: 14px; font-weight: bold; color: #000; }
+            .receipt-type { text-align: center; font-weight: 900; font-size: 15px; margin-bottom: 10px; padding: 6px; border: 2px solid #000; text-transform: uppercase; }
+            .header { text-align: center; border-bottom: 2px dashed #000; padding-bottom: 10px; margin-bottom: 10px; }
+            table { width: 100%; border-collapse: collapse; }
+            .footer { text-align: center; border-top: 2px dashed #000; padding-top: 8px; margin-top: 12px; font-size: 12px; }
+            .no-print { display: flex; justify-content: space-between; margin-bottom: 15px; padding: 10px; background: #f3f4f6; border-radius: 8px; position: sticky; top: 0; z-index: 100; }
+            .btn { flex: 1; padding: 12px 10px; margin: 0 5px; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; text-align: center; font-size: 14px; }
+            .btn-print { background: #d97706; color: white; }
+            .btn-close { background: #ef4444; color: white; }
+            @media print {
+              @page { margin: 0; margin-top: 2mm; margin-bottom: 2mm; }
+              .no-print { display: none !important; }
+              body { width: 100%; max-width: none; padding: 0; margin: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="no-print">
+            <button class="btn btn-close" onclick="window.close()">Fechar</button>
+            <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir Cozinha</button>
+          </div>
+
+          <div class="receipt-type">VIA DA PRODUÇÃO (COZINHA)</div>
+          <div class="header">
+            <p style="margin: 0 0 4px 0; font-size: 12px;">PDV ALAMBARI DEFUMADOS</p>
+            <h1 style="margin: 8px 0; font-size: 34px; font-weight: 900; border-top: 2px solid #000; border-bottom: 2px solid #000; padding: 4px 0;">MESA: ${order.tableNumber}</h1>
+            <p style="margin: 4px 0;">Data: ${format(new Date(order.closedAt || order.createdAt || new Date()), "dd/MM/yyyy HH:mm")}</p>
+            ${order.customerName ? `<p style="margin: 5px 0; font-size: 16px; font-weight: 900;">CLIENTE: ${order.customerName}</p>` : ""}
+            ${order.observations ? `<p style="margin: 6px 0; font-size: 15px; font-weight: 900; border: 2px solid #000; padding: 5px;">OBS GERAL: ${order.observations}</p>` : ""}
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="text-align: left; border-bottom: 2px solid #000; font-size: 16px; padding-bottom: 4px;">ITENS PARA PREPARO</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${productionItemsHtml}
+            </tbody>
+          </table>
+          <div class="footer">
+            CONTROLE DE PRODUÇÃO - COZINHA
+          </div>
+
+          <script>
+            setTimeout(() => {
+              window.print();
+              setTimeout(() => { window.close(); }, 500);
+            }, 300);
+          </script>
+        </body>
+      </html>
+    `;
+
+    executePrint(order, content, { productionOnly: true });
+  };
+
+  const handleManualTableOrderPrint = () => {
+    if (!selectedTable || cart.length === 0) return;
+    const orderPayload = {
+      type: "mesa",
+      status: "open",
+      tableNumber: selectedTable,
+      customerName: customerName || "",
+      customerPhone: customerPhone || "",
+      observations: observations || "",
+      items: cart.map((item) => ({
+        productId: item.id || "unknown",
+        name: item.name || "Produto",
+        price: parsedPrice(item.price),
+        quantity: Number(item.quantity) || 1,
+        unit: item.unit || "unidade",
+        observation: item.observation || "",
+      })),
+      total: Number(total) || 0,
+      discount: Number(discount) || 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (tablePrintKitchenOnly) {
+      handlePrintKitchenOrder(orderPayload);
+    } else {
+      handlePrint(orderPayload);
+    }
+  };
+
   const handlePrint = (order: any) => {
+    if (order.status !== "closed" && tablePrintKitchenOnly) {
+      handlePrintKitchenOrder(order);
+      return;
+    }
     const itemsHtml = order.items
       .map(
         (item: any) => {
@@ -1273,16 +1448,34 @@ export default function Mesas() {
               </div>
               <div className="flex items-center gap-2">
                 {cart.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handlePrintTablePreBill()}
-                    className="flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold px-3 py-1.5 rounded-xl text-xs sm:text-sm border border-gray-300 transition-colors shadow-xs cursor-pointer"
-                    title="Imprimir pré-conta da mesa antes de fechar"
-                  >
-                    <Printer className="w-4 h-4 text-red-600" />
-                    <span className="hidden sm:inline">Imprimir Conta</span>
-                    <span className="sm:hidden">Conta</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleManualTableOrderPrint}
+                      className="flex items-center gap-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold px-3 py-1.5 rounded-xl text-xs sm:text-sm border border-amber-300 transition-colors shadow-xs cursor-pointer"
+                      title={
+                        tablePrintKitchenOnly
+                          ? "Imprimir somente a Via da Cozinha (Produção)"
+                          : "Imprimir comanda da mesa (Cliente + Cozinha)"
+                      }
+                    >
+                      <UtensilsCrossed className="w-4 h-4 text-amber-700" />
+                      <span className="hidden sm:inline">
+                        {tablePrintKitchenOnly ? "Imprimir Cozinha" : "Imprimir Pedido"}
+                      </span>
+                      <span className="sm:hidden">Cozinha</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintTablePreBill()}
+                      className="flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold px-3 py-1.5 rounded-xl text-xs sm:text-sm border border-gray-300 transition-colors shadow-xs cursor-pointer"
+                      title="Imprimir pré-conta da mesa antes de fechar"
+                    >
+                      <Printer className="w-4 h-4 text-red-600" />
+                      <span className="hidden sm:inline">Imprimir Conta</span>
+                      <span className="sm:hidden">Conta</span>
+                    </button>
+                  </>
                 )}
                 <button
                   onClick={closeTableModal}
@@ -1501,9 +1694,16 @@ export default function Mesas() {
                       <motion.button
                         whileTap={{ scale: 0.95 }}
                         onClick={() => handleSaveTable()}
-                        className="flex-1 bg-white text-red-600 border-2 border-red-600 py-3 rounded-xl font-bold text-base shadow-lg hover:bg-red-50 transition-all text-center"
+                        className="flex-1 bg-white text-red-600 border-2 border-red-600 py-3 rounded-xl font-bold text-sm sm:text-base shadow-lg hover:bg-red-50 transition-all text-center"
+                        title={
+                          tablePrintKitchenOnly
+                            ? "Salvar mesa e imprimir somente a via da cozinha para os novos itens"
+                            : "Salvar alterações da mesa"
+                        }
                       >
-                        Salvar Mesa
+                        {tablePrintKitchenOnly && getNewlyLaunchedItems(cart).length > 0
+                          ? "Lançar Cozinha & Salvar"
+                          : "Salvar Mesa"}
                       </motion.button>
                       {cart.length > 0 && (
                         <>
@@ -1944,7 +2144,24 @@ export default function Mesas() {
 
                   {/* Step 2 Bottom Sticky Action Bar */}
                   <div className="p-4 bg-white border-t border-gray-200 shrink-0 shadow-lg space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleManualTableOrderPrint}
+                        disabled={cart.length === 0}
+                        className="w-full bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-black py-3 px-4 rounded-xl transition-all shadow-sm hover:shadow-md flex items-center justify-center gap-2 cursor-pointer text-sm"
+                        title={
+                          tablePrintKitchenOnly
+                            ? "Imprimir somente a Via da Cozinha (Produção)"
+                            : "Imprimir comanda da mesa (Cliente + Cozinha)"
+                        }
+                      >
+                        <UtensilsCrossed className="w-4 h-4" />
+                        <span>
+                          {tablePrintKitchenOnly ? "Imprimir Cozinha" : "Imprimir Pedido"}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handlePrintTablePreBill()}
@@ -1975,7 +2192,9 @@ export default function Mesas() {
                         onClick={() => handleSaveTable()}
                         className="bg-red-50 hover:bg-red-100 text-red-700 py-3.5 rounded-xl font-black text-sm sm:text-base transition-all border-2 border-red-200 cursor-pointer"
                       >
-                        Salvar Mesa (Aberta)
+                        {tablePrintKitchenOnly && getNewlyLaunchedItems(cart).length > 0
+                          ? "Lançar Cozinha & Salvar"
+                          : "Salvar Mesa (Aberta)"}
                       </button>
                       <button
                         onClick={handleCheckout}

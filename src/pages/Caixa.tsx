@@ -112,14 +112,14 @@ export default function Caixa() {
       (error) => handleFirestoreError(error, OperationType.GET, "products"),
     );
 
-    // Today's summary query
+    // Today's summary query (filter by closed status and closedAt/createdAt today)
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const startOfToday = today.toISOString();
 
     const qOrders = query(
       collection(db, "orders"),
-      where("createdAt", ">=", startOfToday),
+      where("status", "==", "closed"),
     );
 
     const unsubscribeOrders = onSnapshot(
@@ -127,9 +127,10 @@ export default function Caixa() {
       (snapshot) => {
         let dailyTotal = 0;
         snapshot.forEach((doc) => {
-          const data = doc.data() as Order;
-          if (data.status === "closed") {
-            dailyTotal += data.total || 0;
+          const data = doc.data() as any;
+          const targetDate = data.closedAt || data.createdAt;
+          if (targetDate && targetDate >= startOfToday) {
+            dailyTotal += Number(data.total) || 0;
           }
         });
         setTodaySales(dailyTotal);
@@ -231,36 +232,65 @@ export default function Caixa() {
       });
 
       const formatVal = (v: number) => `R$ ${v.toFixed(2).replace(".", ",")}`;
-      let printContent = `
-        <div style="text-align: center; margin-bottom: 20px;">
-          <h2 style="margin: 0; font-size: 18px;">FECHAMENTO DE CAIXA</h2>
-          <p style="margin: 5px 0 0 0; font-size: 14px;">Data: ${new Date().toLocaleString("pt-BR")}</p>
-        </div>
-        <div style="margin-bottom: 20px;">
-          <p style="margin: 5px 0;"><strong>Saldo Inicial:</strong> ${formatVal(currentSession.initialBalance)}</p>
-        </div>
-        <hr style="border: 1px dashed #000; margin: 10px 0;" />
-        <div style="margin-bottom: 20px;">
-          <h3 style="margin: 0 0 10px 0; font-size: 16px;">Vendas por Pagamento</h3>
-          <table style="width: 100%; font-size: 14px;">
-      `;
-      if (dinheiro > 0) printContent += `<tr><td>Dinheiro</td><td style="text-align: right;">${formatVal(dinheiro)}</td></tr>`;
-      if (cartao > 0) printContent += `<tr><td>Cartão</td><td style="text-align: right;">${formatVal(cartao)}</td></tr>`;
-      if (pix > 0) printContent += `<tr><td>PIX</td><td style="text-align: right;">${formatVal(pix)}</td></tr>`;
-      if (fiado > 0) printContent += `<tr><td>Fiado pago</td><td style="text-align: right;">${formatVal(fiado)}</td></tr>`;
-      if (outros > 0) printContent += `<tr><td>Outros</td><td style="text-align: right;">${formatVal(outros)}</td></tr>`;
-      printContent += `
-          </table>
-        </div>
-        <hr style="border: 1px dashed #000; margin: 10px 0;" />
-        <div style="margin-bottom: 20px;">
-          <p style="margin: 5px 0;"><strong>Total de Vendas:</strong> ${formatVal(totalSales)}</p>
-          <p style="margin: 5px 0; font-size: 16px;"><strong>Saldo Final Caixa:</strong> ${formatVal(finalBalance)}</p>
-        </div>
-        <div style="text-align: center; margin-top: 30px;">
-          <p style="margin: 0; font-size: 14px;">________________________________</p>
-          <p style="margin: 5px 0 0 0; font-size: 14px;">Assinatura do Operador</p>
-        </div>
+      let bodyRows = "";
+      if (dinheiro > 0) bodyRows += `<tr><td>Dinheiro</td><td style="text-align: right;">${formatVal(dinheiro)}</td></tr>`;
+      if (cartao > 0) bodyRows += `<tr><td>Cartão</td><td style="text-align: right;">${formatVal(cartao)}</td></tr>`;
+      if (pix > 0) bodyRows += `<tr><td>PIX</td><td style="text-align: right;">${formatVal(pix)}</td></tr>`;
+      if (fiado > 0) bodyRows += `<tr><td>Fiado pago</td><td style="text-align: right;">${formatVal(fiado)}</td></tr>`;
+      if (outros > 0) bodyRows += `<tr><td>Outros</td><td style="text-align: right;">${formatVal(outros)}</td></tr>`;
+
+      const printContent = `
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Fechamento de Caixa</title>
+            <style>
+              html, body { margin: 0; padding: 0; box-sizing: border-box; }
+              body { font-family: 'Courier New', Courier, monospace; width: 100%; max-width: 80mm; margin: 0 auto; padding: 10px; font-size: 13px; font-weight: bold; }
+              .no-print { display: flex; justify-content: space-between; margin-bottom: 15px; padding: 10px; background: #f3f4f6; border-radius: 8px; }
+              .btn { flex: 1; padding: 10px; margin: 0 5px; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 14px; }
+              .btn-print { background: #10b981; color: white; }
+              .btn-close { background: #ef4444; color: white; }
+              @media print { .no-print { display: none !important; } body { max-width: none; padding: 0; } }
+            </style>
+          </head>
+          <body>
+            <div class="no-print">
+              <button class="btn btn-close" onclick="window.close()">Fechar</button>
+              <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
+            </div>
+            <div style="text-align: center; margin-bottom: 20px;">
+              <h2 style="margin: 0; font-size: 18px;">FECHAMENTO DE CAIXA</h2>
+              <p style="margin: 5px 0 0 0; font-size: 14px;">Data: ${new Date().toLocaleString("pt-BR")}</p>
+            </div>
+            <div style="margin-bottom: 16px;">
+              <p style="margin: 5px 0;"><strong>Saldo Inicial:</strong> ${formatVal(currentSession.initialBalance)}</p>
+            </div>
+            <hr style="border: 1px dashed #000; margin: 10px 0;" />
+            <div style="margin-bottom: 16px;">
+              <h3 style="margin: 0 0 10px 0; font-size: 15px;">Vendas por Pagamento</h3>
+              <table style="width: 100%; font-size: 14px;">
+                ${bodyRows}
+              </table>
+            </div>
+            <hr style="border: 1px dashed #000; margin: 10px 0;" />
+            <div style="margin-bottom: 20px;">
+              <p style="margin: 5px 0;"><strong>Total de Vendas:</strong> ${formatVal(totalSales)}</p>
+              <p style="margin: 5px 0; font-size: 16px;"><strong>Saldo Final Caixa:</strong> ${formatVal(finalBalance)}</p>
+            </div>
+            <div style="text-align: center; margin-top: 30px;">
+              <p style="margin: 0; font-size: 14px;">________________________________</p>
+              <p style="margin: 5px 0 0 0; font-size: 14px;">Assinatura do Operador</p>
+            </div>
+            <script>
+              setTimeout(() => {
+                window.print();
+                setTimeout(() => { window.close(); }, 500);
+              }, 300);
+            </script>
+          </body>
+        </html>
       `;
 
       executePrint(

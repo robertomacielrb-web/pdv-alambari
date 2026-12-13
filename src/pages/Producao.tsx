@@ -10,6 +10,7 @@ interface OrderItem {
   name: string;
   price: number;
   quantity: number;
+  unit?: 'unidade' | 'kg';
   observation?: string;
   productionStatus?: 'pending' | 'preparing' | 'ready';
 }
@@ -34,8 +35,13 @@ export default function Producao() {
   const [now, setNow] = useState(new Date());
   const [newOrderIds, setNewOrderIds] = useState<string[]>([]);
   const [soundEnabled, setSoundEnabled] = useState(false);
+  const soundEnabledRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prevOrdersRef = useRef<Order[]>([]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
 
   const toggleSound = () => {
     if (!soundEnabled) {
@@ -93,7 +99,7 @@ export default function Producao() {
 
       if (prevOrdersRef.current.length > 0 && newOrders.length > 0) {
         // Play notification sound
-        if (soundEnabled && audioRef.current) {
+        if (soundEnabledRef.current && audioRef.current) {
           audioRef.current.currentTime = 0;
           audioRef.current.volume = 1.0;
           audioRef.current.play().catch(e => console.log('Audio autoplay blocked:', e));
@@ -145,13 +151,17 @@ export default function Producao() {
   };
 
   const handlePrint = async (order: Order) => {
-    const itemsHtml = order.items.map((item) => `
+    const itemsHtml = (order.items || []).map((item) => {
+      const isKg = item.unit === 'kg';
+      const qtyText = isKg ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`;
+      return `
       <tr>
-        <td style="padding: 5px 0;"><strong>${item.quantity}x</strong> ${item.name}
+        <td style="padding: 5px 0;"><strong>${qtyText}</strong> ${item.name}
           ${item.observation ? `<br><small style="font-style: italic;">OBS: ${item.observation}</small>` : ''}
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
 
     const content = `
       <html>
@@ -314,7 +324,7 @@ export default function Producao() {
                           <li key={idx} className={`flex justify-between items-start ${item.productionStatus === 'ready' ? 'opacity-40 line-through' : ''} ${item.productionStatus === 'preparing' ? 'text-blue-700' : ''}`}>
                             <div className="flex-1 pr-2">
                               <span className="font-bold text-gray-800">
-                                {item.quantity}x {item.name}
+                                {item.unit === 'kg' ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`} {item.name}
                                 {item.productionStatus === 'preparing' && <span className="ml-2 text-xs text-blue-600 bg-blue-100 px-2 py-0.5 rounded-full uppercase tracking-wider">Em Preparo</span>}
                               </span>
                               {item.observation && (

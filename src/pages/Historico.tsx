@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, onSnapshot, orderBy, getDocs } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, query, where, onSnapshot, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { History, Calendar, Search, Printer, FileText, CreditCard, Banknote, QrCode, X, MessageCircle } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -11,15 +11,17 @@ interface OrderItem {
   name: string;
   price: number;
   quantity: number;
+  unit?: string;
   observation?: string;
 }
 
 interface Order {
   id: string;
-  type: 'balcao' | 'mesa' | 'fiado' | 'delivery';
+  type: 'balcao' | 'mesa' | 'fiado' | 'delivery' | 'atacado';
   status: 'open' | 'closed';
   items: OrderItem[];
   total: number;
+  discount?: number;
   paymentMethod?: 'dinheiro' | 'cartao' | 'pix' | 'fiado' | 'multiplo';
   splitPayments?: { method: string; amount: number }[];
   createdAt: string;
@@ -47,19 +49,23 @@ export default function Historico() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [sessions, setSessions] = useState<CashierSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('all');
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
+  const [endDate, setEndDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
   const [loading, setLoading] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
     // Get all sessions for the dropdown
     const qSessions = query(collection(db, 'cashierSessions'), orderBy('openedAt', 'desc'));
-    const unsubSessions = onSnapshot(qSessions, (snapshot) => {
-      const sess: CashierSession[] = [];
-      snapshot.forEach(doc => sess.push({ id: doc.id, ...doc.data() } as CashierSession));
-      setSessions(sess);
-    });
+    const unsubSessions = onSnapshot(
+      qSessions,
+      (snapshot) => {
+        const sess: CashierSession[] = [];
+        snapshot.forEach(doc => sess.push({ id: doc.id, ...doc.data() } as CashierSession));
+        setSessions(sess);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'cashierSessions')
+    );
 
     return () => unsubSessions();
   }, []);
@@ -82,9 +88,11 @@ export default function Historico() {
           id: doc.id,
           type: data.type,
           status: data.status,
-          items: data.items,
-          total: data.total,
+          items: data.items || [],
+          total: Number(data.total) || 0,
+          discount: Number(data.discount) || 0,
           paymentMethod: data.paymentMethod,
+          splitPayments: data.splitPayments || [],
           createdAt: data.createdAt,
           closedAt: data.closedAt,
           password: data.password,
@@ -102,14 +110,13 @@ export default function Historico() {
       if (selectedSessionId !== 'all') {
         fetchedOrders = fetchedOrders.filter(o => o.cashierId === selectedSessionId);
       } else {
-        const start = new Date(startDate);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
+        const start = new Date(`${startDate}T00:00:00`);
+        const end = new Date(`${endDate}T23:59:59.999`);
         
         fetchedOrders = fetchedOrders.filter(o => {
-          if (!o.closedAt) return false;
-          const closed = new Date(o.closedAt);
+          const targetDate = o.closedAt || o.createdAt;
+          if (!targetDate) return false;
+          const closed = new Date(targetDate);
           return closed >= start && closed <= end;
         });
       }
@@ -124,7 +131,7 @@ export default function Historico() {
       setOrders(fetchedOrders);
     } catch (error) {
       console.error("Error fetching history:", error);
-      alert("Erro ao buscar histórico. Verifique se os índices do Firestore foram criados.");
+      handleFirestoreError(error, OperationType.GET, 'orders');
     } finally {
       setLoading(false);
     }
@@ -135,26 +142,35 @@ export default function Historico() {
   }, [selectedSessionId, startDate, endDate]);
 
   const handlePrint = (order: Order) => {
-    const itemsHtml = order.items.map(item => `
+    const safeItems = order.items || [];
+    const itemsHtml = safeItems.map(item => {
+      const isKg = item.unit === 'kg';
+      const qtyText = isKg ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `x${item.quantity}`;
+      return `
       <tr>
         <td style="padding: 5px 0;">
-          ${item.name} x${item.quantity}
+          ${item.name} ${qtyText}
           ${item.observation ? `<br><small style="font-size: 10px; font-style: italic;">Obs: ${item.observation}</small>` : ""}
         </td>
-        <td style="text-align: right; padding: 5px 0;">R$ ${(item.price * item.quantity).toFixed(2)}</td>
+        <td style="text-align: right; padding: 5px 0;">R$ ${(Number(item.price || 0) * Number(item.quantity || 1)).toFixed(2).replace('.', ',')}</td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
 
-    const productionItemsHtml = order.items
+    const productionItemsHtml = safeItems
       .map(
-        (item: any) => `
+        (item: any) => {
+          const isKg = item.unit === 'kg';
+          const qtyText = isKg ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`;
+          return `
       <tr>
         <td style="padding: 10px 0; border-bottom: 1px dotted #000;">
-          <strong>${item.quantity}x</strong> ${item.name}
+          <strong>${qtyText}</strong> ${item.name}
           ${item.observation ? `<br><span style="font-size: 14px; font-weight: bold; display: block; margin-top: 5px; padding: 3px; border: 1px solid #000;">Obs: ${item.observation}</span>` : ""}
         </td>
       </tr>
-    `,
+    `;
+        }
       )
       .join("");
 
@@ -355,16 +371,18 @@ export default function Historico() {
                       <span className={`px-2 py-1 text-xs font-bold rounded-full ${
                         order.type === 'balcao' ? 'bg-red-100 text-red-800' :
                         order.type === 'mesa' ? 'bg-purple-100 text-purple-800' :
+                        order.type === 'atacado' ? 'bg-indigo-100 text-indigo-800' :
                         'bg-orange-100 text-orange-800'
                       }`}>
                         {order.type.toUpperCase()}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {order.type === 'balcao' && `Senha: ${order.password}`}
+                      {order.type === 'balcao' && `Senha: ${order.password || '-'}`}
                       {order.type === 'mesa' && `Mesa ${order.tableNumber}`}
                       {order.type === 'fiado' && order.customerName}
                       {order.type === 'delivery' && `Entrega: ${order.customerName}`}
+                      {order.type === 'atacado' && `Atacado: ${order.customerName || 'Consumidor'}`}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       <div className="flex flex-col gap-1">
@@ -384,7 +402,7 @@ export default function Historico() {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-gray-900">
-                      R$ {order.total.toFixed(2).replace('.', ',')}
+                      R$ {Number(order.total || 0).toFixed(2).replace('.', ',')}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                       <button 
@@ -461,13 +479,15 @@ export default function Historico() {
               <div className="border-t pt-4">
                 <p className="text-sm font-bold text-gray-700 mb-2">Itens</p>
                 <div className="space-y-2 max-h-48 overflow-y-auto pr-2">
-                  {selectedOrder.items.map((item, idx) => (
-                    <div key={`${item.productId}-${idx}`} className="flex justify-between text-sm items-center">
+                  {(selectedOrder.items || []).map((item, idx) => (
+                    <div key={`${item.productId || idx}-${idx}`} className="flex justify-between text-sm items-center">
                       <div className="flex flex-col">
                         <span className="font-medium">{item.name}</span>
-                        <span className="text-xs text-gray-500">{item.quantity}x de R$ {(item.price || 0).toFixed(2).replace('.', ',')}</span>
+                        <span className="text-xs text-gray-500">
+                          {item.unit === 'kg' ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`} de R$ {Number(item.price || 0).toFixed(2).replace('.', ',')}
+                        </span>
                       </div>
-                      <span className="font-medium">R$ {((item.price || 0) * (item.quantity || 1)).toFixed(2).replace('.', ',')}</span>
+                      <span className="font-medium">R$ {(Number(item.price || 0) * Number(item.quantity || 1)).toFixed(2).replace('.', ',')}</span>
                     </div>
                   ))}
                 </div>
@@ -476,7 +496,7 @@ export default function Historico() {
               <div className="border-t pt-4 flex justify-between items-center">
                 <span className="text-lg font-bold">Total</span>
                 <span className="text-2xl font-black text-red-600">
-                  R$ {selectedOrder.total.toFixed(2).replace('.', ',')}
+                  R$ {Number(selectedOrder.total || 0).toFixed(2).replace('.', ',')}
                 </span>
               </div>
             </div>
@@ -484,15 +504,15 @@ export default function Historico() {
               {selectedOrder.type === 'delivery' && (
                 <button
                   onClick={() => {
-                    const itemsText = selectedOrder.items
-                      .map((item: any) => `*${item.quantity}x* ${item.name} - R$ ${(item.price * item.quantity).toFixed(2).replace('.', ',')}`)
+                    const itemsText = (selectedOrder.items || [])
+                      .map((item: any) => `*${item.unit === 'kg' ? `${Number(item.quantity || 0).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`}* ${item.name} - R$ ${(Number(item.price || 0) * Number(item.quantity || 1)).toFixed(2).replace('.', ',')}`)
                       .join('\n');
                     
                     let message = `*Olá, ${selectedOrder.customerName || 'Cliente'}!* Aqui é do Alambari Defumados 🍖\n\nSeu pedido foi confirmado!\n\n`;
                     message += `*RESUMO DO PEDIDO:*\n${itemsText}\n\n`;
-                    message += `*Subtotal:* R$ ${(selectedOrder.total - (selectedOrder.deliveryFee || 0)).toFixed(2).replace('.', ',')}\n`;
-                    message += `*Taxa de Entrega:* R$ ${(selectedOrder.deliveryFee || 0).toFixed(2).replace('.', ',')}\n`;
-                    message += `*TOTAL:* R$ ${selectedOrder.total.toFixed(2).replace('.', ',')}\n\n`;
+                    message += `*Subtotal:* R$ ${(Number(selectedOrder.total || 0) - Number(selectedOrder.deliveryFee || 0)).toFixed(2).replace('.', ',')}\n`;
+                    message += `*Taxa de Entrega:* R$ ${Number(selectedOrder.deliveryFee || 0).toFixed(2).replace('.', ',')}\n`;
+                    message += `*TOTAL:* R$ ${Number(selectedOrder.total || 0).toFixed(2).replace('.', ',')}\n\n`;
                     message += `*Previsão de entrega:* 40 à 60 minutos dependendo da sua localidade.\n`;
                     message += `Obrigado pela preferência!`;
 
@@ -518,7 +538,6 @@ export default function Historico() {
                 onClick={async () => {
                   if (window.confirm("Deseja realmente cancelar esta venda? Esta ação não pode ser desfeita e o registro será excluído.")) {
                     try {
-                      const { deleteDoc, doc } = await import('firebase/firestore');
                       await deleteDoc(doc(db, "orders", selectedOrder.id));
                       setSelectedOrder(null);
                       alert("Venda cancelada e excluída com sucesso.");
@@ -526,6 +545,7 @@ export default function Historico() {
                     } catch (error) {
                       console.error(error);
                       alert("Erro ao cancelar venda.");
+                      handleFirestoreError(error, OperationType.DELETE, `orders/${selectedOrder.id}`);
                     }
                   }
                 }}

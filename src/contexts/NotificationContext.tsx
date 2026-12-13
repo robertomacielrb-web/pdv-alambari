@@ -123,7 +123,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     url?: string
   ) => {
     // 1. Play sound if enabled
-    if (settings.soundEnabled) {
+    if (settingsRef.current.soundEnabled) {
       if (type === 'delivery') {
         playDeliverySound();
       } else {
@@ -161,7 +161,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         console.warn('Native notification failed, toast shown instead:', err);
       }
     }
-  }, [addToast, isSupported, permission, settings.soundEnabled]);
+  }, [addToast, isSupported, permission]);
+
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   // Request browser notification permission
   const requestPermission = async (): Promise<NotificationPermissionState> => {
@@ -264,7 +269,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               knownOrderIdsRef.current.add(docId);
 
               // 1. Delivery order notification (only for incoming open orders awaiting fulfillment)
-              if (order.type === 'delivery' && order.status === 'open' && settings.notifyDelivery) {
+              if (order.type === 'delivery' && order.status === 'open' && settingsRef.current.notifyDelivery) {
                 const customer = order.customerName || 'Cliente Online';
                 const totalFormatted = order.total
                   ? `R$ ${Number(order.total).toFixed(2).replace('.', ',')}`
@@ -280,7 +285,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               }
 
               // 2. New Table order opened
-              if (order.type === 'mesa' && order.status === 'open' && settings.notifyMesas) {
+              if (order.type === 'mesa' && order.status === 'open' && settingsRef.current.notifyMesas) {
                 const tableNum = order.tableNumber ? `Mesa ${order.tableNumber}` : 'Nova Mesa';
                 const totalFormatted = order.total
                   ? `R$ ${Number(order.total).toFixed(2).replace('.', ',')}`
@@ -296,7 +301,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             }
           } else if (change.type === 'modified') {
             // Check if table received new items
-            if (order.type === 'mesa' && order.status === 'open' && settings.notifyMesas) {
+            if (order.type === 'mesa' && order.status === 'open' && settingsRef.current.notifyMesas) {
               const prevCount = knownMesaItemsCountRef.current.get(docId) || 0;
               const currentCount = Array.isArray(order.items) ? order.items.length : 0;
 
@@ -324,7 +329,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => {
       unsubscribe();
     };
-  }, [settings.notifyDelivery, settings.notifyMesas, triggerAlert]);
+  }, [triggerAlert]);
 
   return (
     <NotificationContext.Provider

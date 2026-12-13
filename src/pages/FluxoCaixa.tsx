@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { 
@@ -30,7 +30,8 @@ import {
 } from 'date-fns';
 
 interface OrderItem {
-  id: string;
+  id?: string;
+  productId?: string;
   name: string;
   price: number;
   quantity: number;
@@ -40,7 +41,9 @@ interface Order {
   id: string;
   total: number;
   createdAt: string;
+  closedAt?: string;
   paymentMethod: string;
+  splitPayments?: { method: string; amount: number }[];
   items: OrderItem[];
 }
 
@@ -71,48 +74,65 @@ export default function FluxoCaixa() {
 
   useEffect(() => {
     // Carregar produtos para calcular CMV
-    const unsubscribeProducts = onSnapshot(collection(db, 'products'), (snapshot) => {
-      const prodList: Product[] = [];
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        prodList.push({ id: doc.id, name: data.name, costPrice: data.costPrice });
-      });
-      setProducts(prodList);
-    });
-
-    // Carregar vendas (orders)
-    const unsubscribeOrders = onSnapshot(collection(db, 'orders'), (snapshot) => {
-      const orderList: Order[] = [];
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        orderList.push({
-          id: doc.id,
-          total: Number(data.total) || 0,
-          createdAt: data.createdAt || new Date().toISOString(),
-          paymentMethod: data.paymentMethod || '',
-          items: data.items || []
+    const unsubscribeProducts = onSnapshot(
+      collection(db, 'products'),
+      (snapshot) => {
+        const prodList: Product[] = [];
+        snapshot.forEach(doc => {
+          const data = doc.data();
+          prodList.push({ id: doc.id, name: data.name, costPrice: data.costPrice });
         });
-      });
-      setOrders(orderList);
-    });
+        setProducts(prodList);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'products')
+    );
+
+    // Carregar vendas fechadas (orders)
+    const unsubscribeOrders = onSnapshot(
+      query(collection(db, 'orders'), where('status', '==', 'closed')),
+      (snapshot) => {
+        const orderList: Order[] = [];
+        snapshot.forEach(doc => {
+          const data = doc.data();
+          orderList.push({
+            id: doc.id,
+            total: Number(data.total) || 0,
+            createdAt: data.createdAt || new Date().toISOString(),
+            closedAt: data.closedAt || data.createdAt || new Date().toISOString(),
+            paymentMethod: data.paymentMethod || '',
+            splitPayments: data.splitPayments || [],
+            items: data.items || []
+          });
+        });
+        setOrders(orderList);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'orders')
+    );
 
     // Carregar despesas (bills)
-    const unsubscribeBills = onSnapshot(collection(db, 'bills'), (snapshot) => {
-      const billList: Bill[] = [];
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        billList.push({
-          id: doc.id,
-          amount: Number(data.amount) || 0,
-          status: data.status,
-          dueDate: data.dueDate,
-          paymentDate: data.paymentDate,
-          category: data.category
+    const unsubscribeBills = onSnapshot(
+      collection(db, 'bills'),
+      (snapshot) => {
+        const billList: Bill[] = [];
+        snapshot.forEach(doc => {
+          const data = doc.data();
+          billList.push({
+            id: doc.id,
+            amount: Number(data.amount) || 0,
+            status: data.status,
+            dueDate: data.dueDate,
+            paymentDate: data.paymentDate,
+            category: data.category
+          });
         });
-      });
-      setBills(billList);
-      setIsLoading(false);
-    });
+        setBills(billList);
+        setIsLoading(false);
+      },
+      (err) => {
+        setIsLoading(false);
+        handleFirestoreError(err, OperationType.GET, 'bills');
+      }
+    );
 
     return () => {
       unsubscribeProducts();
@@ -158,24 +178,31 @@ export default function FluxoCaixa() {
     const dailyMap: Record<string, { date: string; entradas: number; saidas: number; pedidosCount: number; despesasCount: number }> = {};
 
     const start = new Date(`${startDate}T00:00:00`);
-    const end = new Date(`${endDate}T23:59:59`);
+    const end = new Date(`${endDate}T23:59:59.999`);
 
     const productCostMap = new Map<string, number>();
     products.forEach(p => {
       if (p.costPrice !== undefined) {
-        productCostMap.set(p.id, p.costPrice);
+        productCostMap.set(p.id, Number(p.costPrice) || 0);
       }
     });
 
     // Calcular Receitas, CMV e Fluxo Diário no período
     orders.forEach(order => {
-      const orderDate = new Date(order.createdAt);
+      const orderDate = new Date(order.closedAt || order.createdAt);
       if (orderDate >= start && orderDate <= end) {
         receitas += order.total;
         totalOrders += 1;
-        
-        const method = order.paymentMethod || 'Outros';
-        salesByPaymentMethod[method] = (salesByPaymentMethod[method] || 0) + order.total;
+
+        if (order.splitPayments && order.splitPayments.length > 0) {
+          order.splitPayments.forEach((sp) => {
+            const spMethod = sp.method || 'Outros';
+            salesByPaymentMethod[spMethod] = (salesByPaymentMethod[spMethod] || 0) + (Number(sp.amount) || 0);
+          });
+        } else {
+          const method = order.paymentMethod || 'Outros';
+          salesByPaymentMethod[method] = (salesByPaymentMethod[method] || 0) + order.total;
+        }
 
         const dStr = format(orderDate, 'yyyy-MM-dd');
         if (!dailyMap[dStr]) {
@@ -185,15 +212,18 @@ export default function FluxoCaixa() {
         dailyMap[dStr].pedidosCount += 1;
         
         // Calcular CMV para esta venda e agregar produtos
-        order.items.forEach(item => {
-          const cost = productCostMap.get(item.id) || 0;
-          cmv += cost * item.quantity;
+        (order.items || []).forEach(item => {
+          const prodKey = item.productId || item.id || item.name;
+          const cost = productCostMap.get(item.productId || item.id || '') || 0;
+          const qty = Number(item.quantity) || 0;
+          const price = Number(item.price) || 0;
+          cmv += cost * qty;
 
-          if (!productSalesMap[item.id]) {
-            productSalesMap[item.id] = { name: item.name, quantity: 0, total: 0 };
+          if (!productSalesMap[prodKey]) {
+            productSalesMap[prodKey] = { name: item.name, quantity: 0, total: 0 };
           }
-          productSalesMap[item.id].quantity += item.quantity;
-          productSalesMap[item.id].total += (item.price * item.quantity);
+          productSalesMap[prodKey].quantity += qty;
+          productSalesMap[prodKey].total += (price * qty);
         });
       }
     });

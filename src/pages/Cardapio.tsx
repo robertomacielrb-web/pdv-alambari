@@ -315,14 +315,11 @@ export default function Cardapio() {
     setLastWhatsappUrl(whatsappUrl);
     setOrderPlaced(true);
 
-    // Reliable opening: try window.open, and fallback to direct window.location
+    // Try opening WhatsApp in a new tab; if blocked by browser/iframe, the confirmation modal already provides a direct link button
     try {
-      const opened = window.open(whatsappUrl, "_blank");
-      if (!opened || opened.closed || typeof opened.closed === "undefined") {
-        window.location.href = whatsappUrl;
-      }
-    } catch {
-      window.location.href = whatsappUrl;
+      window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      console.warn("Popup blocked; confirmation modal fallback ready:", err);
     } finally {
       setIsSubmitting(false);
     }
@@ -495,7 +492,9 @@ export default function Cardapio() {
                           >
                             <Minus className="w-4 h-4" />
                           </button>
-                          <span className="w-8 flex justify-center font-bold">{item.quantity}</span>
+                          <span className="min-w-[2rem] px-1 flex justify-center font-bold">
+                            {item.unit === 'kg' ? `${item.quantity}kg` : item.quantity}
+                          </span>
                           <button
                             onClick={() => updateQuantity(item.id, 1)}
                             className="w-8 h-8 flex items-center justify-center bg-white rounded shadow-sm text-gray-700"

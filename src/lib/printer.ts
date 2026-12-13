@@ -434,9 +434,12 @@ export function formatCustomerReceiptText(order: any): string {
   text += `--------------------------------\n`;
 
   for (const item of (order.items || [])) {
-    const qtdStr = `${item.quantity}x`.padEnd(4);
-    const nameStr = (item.name || '').substring(0, 18).padEnd(18);
-    const itemTotal = Number(item.price || 0) * Number(item.quantity || 1);
+    const isKg = item.unit === 'kg' || (item.name && item.name.toLowerCase().includes('/kg'));
+    const qtyNum = Number(item.quantity) || 1;
+    const qtdLabel = isKg ? `${qtyNum.toFixed(3).replace('.', ',')}kg` : `${qtyNum}x`;
+    const qtdStr = qtdLabel.padEnd(7);
+    const nameStr = (item.name || '').substring(0, 15).padEnd(15);
+    const itemTotal = Number(item.price || 0) * qtyNum;
     const priceStr = `R$ ${itemTotal.toFixed(2).replace('.', ',')}`.padStart(10);
     text += `${qtdStr}${nameStr}${priceStr}\n`;
     if (item.observation) {

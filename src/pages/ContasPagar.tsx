@@ -569,13 +569,14 @@ export default function ContasPagar() {
       
       const categoryText = selectedCategory === 'all' ? 'Todas as Categorias' : selectedCategory;
       
-      const statusTextMap = {
+      const statusTextMap: Record<string, string> = {
         all: 'Todos',
         pending: 'Pendentes',
         paid: 'Pagas',
-        overdue: 'Atrasadas'
+        overdue: 'Atrasadas',
+        installment: 'Parceladas'
       };
-      const statusText = statusTextMap[statusFilter];
+      const statusText = statusTextMap[statusFilter] || 'Todos';
 
       doc.text(`Período de Vencimento: ${periodText}`, 14, 60);
       doc.text(`Categoria Selecionada: ${categoryText}`, 14, 66);

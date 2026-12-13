@@ -43,10 +43,12 @@ interface Product {
   name: string;
   price: number;
   category: string;
+  unit?: 'unidade' | 'kg';
 }
 
 interface CartItem extends Product {
   quantity: number;
+  unit?: 'unidade' | 'kg';
   observation?: string;
   productionStatus?: "pending" | "ready";
 }
@@ -105,31 +107,40 @@ export default function Fiados() {
       collection(db, "cashierSessions"),
       where("status", "==", "open"),
     );
-    const unsubSession = onSnapshot(qSession, (snapshot) => {
-      if (!snapshot.empty) {
-        setCurrentSession({ id: snapshot.docs[0].id, status: "open" });
-      } else {
-        setCurrentSession(null);
-      }
-    });
+    const unsubSession = onSnapshot(
+      qSession,
+      (snapshot) => {
+        if (!snapshot.empty) {
+          setCurrentSession({ id: snapshot.docs[0].id, status: "open" });
+        } else {
+          setCurrentSession(null);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "cashierSessions"),
+    );
 
     // Get products
-    const unsubProducts = onSnapshot(collection(db, "products"), (snapshot) => {
-      const prods: Product[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data.erpOnly) return; // Do not show ERP-only products here
-        const normalizedCategory = data.category
-          ? data.category.trim()
-          : "";
-        prods.push({
-          id: doc.id,
-          ...data,
-          category: normalizedCategory,
-        } as Product);
-      });
-      setProducts(prods);
-    });
+    const unsubProducts = onSnapshot(
+      collection(db, "products"),
+      (snapshot) => {
+        const prods: Product[] = [];
+        snapshot.forEach((doc) => {
+          const data = doc.data();
+          if (data.erpOnly) return; // Do not show ERP-only products here
+          const normalizedCategory = data.category
+            ? data.category.trim()
+            : "";
+          prods.push({
+            id: doc.id,
+            ...data,
+            category: normalizedCategory,
+            unit: data.unit || 'unidade',
+          } as Product);
+        });
+        setProducts(prods);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "products"),
+    );
 
     // Get open fiados
     const qFiados = query(
@@ -137,13 +148,17 @@ export default function Fiados() {
       where("type", "==", "fiado"),
       where("status", "==", "open"),
     );
-    const unsubFiados = onSnapshot(qFiados, (snapshot) => {
-      const fiados: Order[] = [];
-      snapshot.forEach((doc) =>
-        fiados.push({ id: doc.id, ...doc.data() } as Order),
-      );
-      setOpenFiados(fiados);
-    });
+    const unsubFiados = onSnapshot(
+      qFiados,
+      (snapshot) => {
+        const fiados: Order[] = [];
+        snapshot.forEach((doc) =>
+          fiados.push({ id: doc.id, ...doc.data() } as Order),
+        );
+        setOpenFiados(fiados);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "orders"),
+    );
 
     return () => {
       unsubSession();
@@ -178,11 +193,22 @@ export default function Fiados() {
 
   const openFiadoModal = (fiado: Order) => {
     setSelectedFiado(fiado);
-    const initialItems = (fiado.items || []).map((item: any) => ({
-      ...item,
-      id: item.id || item.productId || "unknown",
-    }));
+    const initialItems = (fiado.items || []).map((item: any) => {
+      const prod = products.find((p) => p.id === (item.id || item.productId));
+      const isKg =
+        item.unit === 'kg' ||
+        prod?.unit === 'kg' ||
+        Boolean(item.name?.toLowerCase().includes('/kg') || item.name?.toLowerCase().includes(' kg'));
+      return {
+        ...item,
+        id: item.id || item.productId || "unknown",
+        unit: isKg ? ('kg' as const) : ('unidade' as const),
+        quantity: Number(item.quantity) || 1,
+      };
+    });
     setCart(initialItems);
+    setDiscount(fiado.discount ? Number(fiado.discount) : "");
+    setPaymentMethod("dinheiro");
     setIsConfirmingDelete(false);
     setMobileTab(initialItems.length > 0 ? "conta" : "produtos");
   };
@@ -191,6 +217,7 @@ export default function Fiados() {
     setSelectedFiado(null);
     setCart([]);
     setDiscount("");
+    setPaymentMethod("dinheiro");
     setIsConfirmingDelete(false);
   };
 
@@ -256,6 +283,20 @@ export default function Fiados() {
     }
   };
 
+  const parsedPrice = (val: any) => {
+    if (typeof val === 'number') return val;
+    if (typeof val === 'string') {
+      let cleaned = val.replace(/[^\d.,]/g, '');
+      if (cleaned.includes('.') && cleaned.includes(',')) {
+        cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+      } else if (cleaned.includes(',')) {
+        cleaned = cleaned.replace(',', '.');
+      }
+      return parseFloat(cleaned) || 0;
+    }
+    return 0;
+  };
+
   const addToCart = (product: Product) => {
     setCart((prev) => {
       const existing = prev.find((item) => item.id === product.id);
@@ -264,7 +305,7 @@ export default function Fiados() {
           item.id === product.id
             ? {
                 ...item,
-                quantity: Number(item.quantity) + 1,
+                quantity: Number(item.quantity) + (product.unit === 'kg' ? 0.5 : 1),
                 productionStatus: "pending",
               }
             : item,
@@ -274,7 +315,8 @@ export default function Fiados() {
         ...prev,
         {
           ...product,
-          quantity: 1,
+          unit: product.unit || 'unidade',
+          quantity: product.unit === 'kg' ? 0.5 : 1,
           observation: "",
           productionStatus: "pending",
         },
@@ -286,7 +328,9 @@ export default function Fiados() {
     setCart((prev) =>
       prev.map((item) => {
         if (item.id === id) {
-          const newQ = Number(item.quantity) + delta;
+          const isKg = item.unit === 'kg';
+          const stepVal = isKg ? (delta > 0 ? 0.05 : -0.05) : delta;
+          const newQ = Math.round((Number(item.quantity) + stepVal) * 1000) / 1000;
           return newQ > 0
             ? {
                 ...item,
@@ -315,7 +359,7 @@ export default function Fiados() {
     setCart((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const subtotal = cart.reduce((sum, item) => sum + parsedPrice(item.price) * (Number(item.quantity) || 0), 0);
   const total = Math.max(0, subtotal - (Number(discount) || 0));
 
   const handleSaveFiado = async () => {
@@ -328,8 +372,9 @@ export default function Fiados() {
         items: cart.map((item) => ({
           productId: item.id || "unknown",
           name: item.name || "Produto",
-          price: Number(item.price) || 0,
+          price: parsedPrice(item.price),
           quantity: Number(item.quantity) || 1,
+          unit: item.unit || "unidade",
           observation: item.observation || "",
           productionStatus: item.productionStatus || "pending",
         })),
@@ -541,7 +586,7 @@ export default function Fiados() {
       alert("Abra o caixa primeiro para receber o pagamento!");
       return;
     }
-    if (!selectedFiado || isProcessing) return;
+    if (!selectedFiado || cart.length === 0 || isProcessing) return;
 
     setIsProcessing(true);
     try {
@@ -552,11 +597,16 @@ export default function Fiados() {
         status: "closed",
         closedAt: new Date().toISOString(),
         cashierId: currentSession.id || "unknown",
+        customerName: selectedFiado.customerName,
+        customerPhone: selectedFiado.customerPhone || "",
         items: cart.map((item) => ({
           productId: item.id || "unknown",
           name: item.name || "Produto",
-          price: Number(item.price) || 0,
+          price: parsedPrice(item.price),
           quantity: Number(item.quantity) || 1,
+          unit: item.unit || "unidade",
+          observation: item.observation || "",
+          productionStatus: item.productionStatus || "pending",
         })),
         total: Number(total) || 0,
         discount: Number(discount) || 0,
@@ -1032,13 +1082,13 @@ export default function Fiados() {
                                 {item.name}
                               </p>
                               <p className="text-gray-500 text-[11px] font-medium mt-0.5">
-                                R$ {item.price.toFixed(2).replace(".", ",")} / un
+                                R$ {parsedPrice(item.price).toFixed(2).replace(".", ",")} / {item.unit === 'kg' ? 'kg' : 'un'}
                               </p>
                             </div>
                             <div className="text-right">
                               <p className="font-black text-gray-800 text-sm">
                                 R${" "}
-                                {(item.price * item.quantity)
+                                {(parsedPrice(item.price) * item.quantity)
                                   .toFixed(2)
                                   .replace(".", ",")}
                               </p>
@@ -1066,8 +1116,8 @@ export default function Fiados() {
                                 >
                                   <Minus className="w-3.5 h-3.5" />
                                 </button>
-                                <span className="w-8 text-center font-black text-gray-800 text-xs">
-                                  {item.quantity}
+                                <span className="min-w-[2.5rem] px-1 text-center font-black text-gray-800 text-xs">
+                                  {item.unit === 'kg' ? `${Number(item.quantity).toFixed(3).replace('.', ',')}kg` : item.quantity}
                                 </span>
                                 <button
                                   type="button"

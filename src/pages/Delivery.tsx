@@ -110,13 +110,17 @@ export default function Delivery() {
       collection(db, "cashierSessions"),
       where("status", "==", "open"),
     );
-    const unsubSession = onSnapshot(qSession, (snapshot) => {
-      if (!snapshot.empty) {
-        setCurrentSession({ id: snapshot.docs[0].id, status: "open" });
-      } else {
-        setCurrentSession(null);
-      }
-    });
+    const unsubSession = onSnapshot(
+      qSession,
+      (snapshot) => {
+        if (!snapshot.empty) {
+          setCurrentSession({ id: snapshot.docs[0].id, status: "open" });
+        } else {
+          setCurrentSession(null);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "cashierSessions"),
+    );
 
     // Listen for open/pending delivery orders (e.g. from online menu)
     const qPending = query(
@@ -124,34 +128,42 @@ export default function Delivery() {
       where("type", "==", "delivery"),
       where("status", "==", "open")
     );
-    const unsubPending = onSnapshot(qPending, (snapshot) => {
-      const list: any[] = [];
-      snapshot.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      setPendingOnlineOrders(list);
-    });
+    const unsubPending = onSnapshot(
+      qPending,
+      (snapshot) => {
+        const list: any[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        setPendingOnlineOrders(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "orders"),
+    );
 
     // Get products
-    const unsubProducts = onSnapshot(collection(db, "products"), (snapshot) => {
-      const prods: Product[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data.erpOnly) return; // Do not show ERP-only products here
-        if (data.showInDelivery === false) return; // Do not show products hidden from delivery menu
-        const normalizedCategory = data.category
-          ? data.category.trim()
-          : "";
-        prods.push({
-          id: doc.id,
-          ...data,
-          category: normalizedCategory,
-          unit: data.unit || 'unidade',
-          showInDelivery: data.showInDelivery,
-        } as Product);
-      });
-      setProducts(prods);
-    });
+    const unsubProducts = onSnapshot(
+      collection(db, "products"),
+      (snapshot) => {
+        const prods: Product[] = [];
+        snapshot.forEach((doc) => {
+          const data = doc.data();
+          if (data.erpOnly) return; // Do not show ERP-only products here
+          if (data.showInDelivery === false) return; // Do not show products hidden from delivery menu
+          const normalizedCategory = data.category
+            ? data.category.trim()
+            : "";
+          prods.push({
+            id: doc.id,
+            ...data,
+            category: normalizedCategory,
+            unit: data.unit || 'unidade',
+            showInDelivery: data.showInDelivery,
+          } as Product);
+        });
+        setProducts(prods);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "products"),
+    );
 
     return () => {
       unsubSession();
@@ -320,30 +332,38 @@ export default function Delivery() {
   const total = Math.max(0, subtotal + (Number(deliveryFee) || 0) - (Number(discount) || 0));
 
   const handlePrint = (order: any) => {
-    const itemsHtml = order.items
+    const itemsHtml = (order.items || [])
       .map(
-        (item: any) => `
+        (item: any) => {
+          const isKg = item.unit === 'kg';
+          const qtyText = isKg ? `${Number(item.quantity).toFixed(3).replace('.', ',')} kg` : `x${item.quantity}`;
+          return `
       <tr>
         <td style="padding: 5px 0;">
-          ${item.name} x${item.quantity}
+          ${item.name} ${qtyText}
           ${item.observation ? `<br><small style="font-size: 10px; font-style: italic;">Obs: ${item.observation}</small>` : ""}
         </td>
-        <td style="text-align: right; padding: 5px 0;">R$ ${(parsedPrice(item.price) * item.quantity).toFixed(2).replace('.', ',')}</td>
+        <td style="text-align: right; padding: 5px 0;">R$ ${(parsedPrice(item.price) * Number(item.quantity || 1)).toFixed(2).replace('.', ',')}</td>
       </tr>
-    `,
+    `;
+        }
       )
       .join("");
 
-    const productionItemsHtml = order.items
+    const productionItemsHtml = (order.items || [])
       .map(
-        (item: any) => `
+        (item: any) => {
+          const isKg = item.unit === 'kg';
+          const qtyText = isKg ? `${Number(item.quantity).toFixed(3).replace('.', ',')} kg` : `${item.quantity}x`;
+          return `
       <tr>
         <td style="padding: 10px 0; border-bottom: 1px dotted #000;">
-          <strong>${item.quantity}x</strong> ${item.name}
+          <strong>${qtyText}</strong> ${item.name}
           ${item.observation ? `<br><span style="font-size: 14px; font-weight: bold; display: block; margin-top: 5px; padding: 3px; border: 1px solid #000;">Obs: ${item.observation}</span>` : ""}
         </td>
       </tr>
-    `,
+    `;
+        }
       )
       .join("");
 
@@ -428,7 +448,7 @@ export default function Delivery() {
             <span>TOTAL:</span>
             <span>R$ ${order.total.toFixed(2).replace(".", ",")}</span>
           </div>
-          <p style="margin: 10px 0; font-size: 16px; font-weight: bold; border: 2px solid #000; padding: 5px; text-align: center;">Pagamento: ${order.paymentMethod.toUpperCase()}</p>
+          <p style="margin: 10px 0; font-size: 16px; font-weight: bold; border: 2px solid #000; padding: 5px; text-align: center;">Pagamento: ${(order.splitPayments && order.splitPayments.length > 0) ? order.splitPayments.map((sp: any) => `${sp.method.toUpperCase()} (R$ ${Number(sp.amount).toFixed(2).replace(".", ",")})`).join(" + ") : (order.paymentMethod || "").toUpperCase()}</p>
           <div class="footer">
             <p>Obrigado pela preferência!</p>
           </div>
@@ -503,19 +523,24 @@ export default function Delivery() {
         setSelectedRegionName("");
       }
     }
-    if (order.paymentMethod && ["dinheiro", "cartao", "pix"].includes(order.paymentMethod)) {
+    if (order.paymentMethod && ["dinheiro", "cartao", "pix", "multiplo"].includes(order.paymentMethod)) {
       setPaymentMethod(order.paymentMethod);
     }
+    setDiscount(order.discount ? Number(order.discount) : "");
     if (Array.isArray(order.items)) {
       setCart(
-        order.items.map((it: any) => ({
-          id: it.productId || it.id || Math.random().toString(),
-          name: it.name,
-          price: it.price,
-          category: it.category || "Geral",
-          quantity: it.quantity || 1,
-          observation: it.observation || "",
-        }))
+        order.items.map((it: any) => {
+          const matchedProd = products.find((p) => p.id === (it.productId || it.id));
+          return {
+            id: it.productId || it.id || Math.random().toString(),
+            name: it.name,
+            price: it.price,
+            category: it.category || matchedProd?.category || "Geral",
+            unit: it.unit || matchedProd?.unit || "unidade",
+            quantity: Number(it.quantity) || 1,
+            observation: it.observation || "",
+          };
+        })
       );
     }
   };
@@ -594,35 +619,6 @@ export default function Delivery() {
       const finalRegion = isRetiradaOrder ? "Retirada no Balcão" : (selectedRegionName || "");
       const finalFee = isRetiradaOrder ? 0 : (Number(deliveryFee) || 0);
 
-      const orderData = {
-        type: "delivery",
-        deliveryType: deliveryType,
-        isRetirada: isRetiradaOrder,
-        status: "closed",
-        items: cart.map((item) => ({
-          productId: item.id || "unknown",
-          name: item.name || "Produto",
-          price: parsedPrice(item.price),
-          quantity: Number(item.quantity) || 1,
-          observation: item.observation || "",
-          productionStatus: "pending",
-        })),
-        total: Number(total) || 0,
-        discount: Number(discount) || 0,
-        paymentMethod: paymentMethod || "dinheiro",
-        splitPayments: finalSplitPayments || [],
-        customerName: customerName.trim(),
-        deliveryPhone: phoneNumber.trim(),
-        deliveryAddress: finalAddress,
-        deliveryFee: finalFee,
-        deliveryRegion: finalRegion,
-        observations,
-        createdAt: new Date().toISOString(),
-        closedAt: new Date().toISOString(),
-        password: password || 0,
-        cashierId: currentSession.id || "unknown",
-      };
-
       let targetOrderId = activePendingOrderId;
       // Se não havia pedido pendente carregado explicitamente, mas existe um pedido delivery pendente
       // com o mesmo nome ou telefone do cliente, vincular a ele para não criar duplicata no banco
@@ -638,6 +634,38 @@ export default function Delivery() {
           targetOrderId = matched.id;
         }
       }
+
+      const existingPending = targetOrderId ? pendingOnlineOrders.find((po) => po.id === targetOrderId) : null;
+
+      const orderData = {
+        type: "delivery",
+        deliveryType: deliveryType,
+        isRetirada: isRetiradaOrder,
+        status: "closed",
+        items: cart.map((item) => ({
+          productId: item.id || "unknown",
+          name: item.name || "Produto",
+          price: parsedPrice(item.price),
+          quantity: Number(item.quantity) || 1,
+          unit: item.unit || "unidade",
+          observation: item.observation || "",
+          productionStatus: "pending",
+        })),
+        total: Number(total) || 0,
+        discount: Number(discount) || 0,
+        paymentMethod: paymentMethod || "dinheiro",
+        splitPayments: finalSplitPayments || [],
+        customerName: customerName.trim(),
+        deliveryPhone: phoneNumber.trim(),
+        deliveryAddress: finalAddress,
+        deliveryFee: finalFee,
+        deliveryRegion: finalRegion,
+        observations,
+        createdAt: existingPending?.createdAt || new Date().toISOString(),
+        closedAt: new Date().toISOString(),
+        password: password || 0,
+        cashierId: currentSession.id || "unknown",
+      };
 
       if (targetOrderId) {
         await updateDoc(doc(db, "orders", targetOrderId), orderData);

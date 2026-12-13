@@ -113,8 +113,17 @@ export default function Mesas() {
   const [tables, setTables] = useState<Table[]>([]);
   const [isAddTableModalOpen, setIsAddTableModalOpen] = useState(false);
   const [newTableNumber, setNewTableNumber] = useState("");
-  const isSavingRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const isCheckingOutRef = useRef(false);
+  const isInitialOpenRef = useRef(false);
+  const hasUnsavedChangesRef = useRef(false);
+  const selectedTableRef = useRef<number | null>(null);
   const initialCartSnapshotRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    selectedTableRef.current = selectedTable;
+  }, [selectedTable]);
 
   useEffect(() => {
     // Get open cashier session
@@ -240,10 +249,23 @@ export default function Mesas() {
   const categories = React.useMemo(() => ["all", ...Array.from(new Set(products.map((p) => p.category)))], [products]);
 
   const openTableModal = (tableNumber: number) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    hasUnsavedChangesRef.current = false;
+    isCheckingOutRef.current = false;
+    isInitialOpenRef.current = true;
+    selectedTableRef.current = tableNumber;
     setSelectedTable(tableNumber);
-    const existingOrder = openTables.find((t) => t.tableNumber === tableNumber);
-    if (existingOrder) {
-      const normalizedItems = (existingOrder.items || []).map((item: any) => {
+    setPaymentMethod("dinheiro");
+    setSplitPayments({ dinheiro: "", cartao: "", pix: "" });
+
+    const matchingOrders = openTables.filter((t) => t.tableNumber === tableNumber);
+    if (matchingOrders.length > 0) {
+      const existingOrder = matchingOrders[0];
+      const mergedRawItems = matchingOrders.flatMap((o) => o.items || []);
+      const normalizedItems = mergedRawItems.map((item: any) => {
         const prod = products.find((p) => p.id === (item.id || item.productId));
         const isKg =
           item.unit === 'kg' ||
@@ -266,17 +288,26 @@ export default function Mesas() {
       setCustomerName(existingOrder.customerName || "");
       setCustomerPhone(existingOrder.customerPhone || "");
       setObservations(existingOrder.observations || "");
+      setDiscount(existingOrder.discount ? Number(existingOrder.discount) : "");
     } else {
       initialCartSnapshotRef.current = {};
       setCart([]);
       setCustomerName("");
       setCustomerPhone("");
       setObservations("");
+      setDiscount("");
     }
     setStep(1);
   };
 
-  const closeTableModal = () => {
+  const resetModalState = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    hasUnsavedChangesRef.current = false;
+    isInitialOpenRef.current = false;
+    selectedTableRef.current = null;
     initialCartSnapshotRef.current = {};
     setSelectedTable(null);
     setCart([]);
@@ -284,36 +315,33 @@ export default function Mesas() {
     setCustomerPhone("");
     setObservations("");
     setDiscount("");
+    setPaymentMethod("dinheiro");
     setSplitPayments({ dinheiro: "", cartao: "", pix: "" });
     setIsWeighModalOpen(false);
     setWeighingProduct(null);
     setWeighingCartItem(null);
   };
 
-  const handleUpdateCustomerName = async (newName: string) => {
-    setCustomerName(newName);
-
-    if (selectedTable) {
-      const existingOrder = openTables.find(
-        (t) => t.tableNumber === selectedTable,
-      );
-      if (existingOrder) {
-        // Optimistic update for customer name
-        setOpenTables(prev => prev.map(t => 
-           t.id === existingOrder.id ? { ...t, customerName: newName } : t
-        ));
-        
-        try {
-          await updateDoc(doc(db, "orders", existingOrder.id), {
-            customerName: newName,
-            createdAt: existingOrder.createdAt || new Date().toISOString()
-          });
-        } catch (error: any) {
-          console.error(error);
-          alert("Erro ao salvar nome na mesa: " + (error.message || ""));
-        }
-      }
+  const closeTableModal = () => {
+    // If the user added/changed items and immediately clicked X before the 500ms debounce fired,
+    // flush the snapshot so launched items are never lost.
+    if (selectedTable && hasUnsavedChangesRef.current && !isCheckingOutRef.current) {
+      enqueueTableSave({
+        tableNumber: selectedTable,
+        cart: [...cart],
+        observations: observations || "",
+        customerName: customerName || "",
+        customerPhone: customerPhone || "",
+        discount: Number(discount) || 0,
+        total: Number(total) || 0,
+        isAutoSave: false,
+      });
     }
+    resetModalState();
+  };
+
+  const handleUpdateCustomerName = (newName: string) => {
+    setCustomerName(newName);
   };
 
   const openWeighModalForCartItem = (item: CartItem) => {
@@ -485,18 +513,131 @@ export default function Mesas() {
     return launched;
   };
 
+  const enqueueTableSave = (snapshot: {
+    tableNumber: number;
+    cart: CartItem[];
+    observations: string;
+    customerName: string;
+    customerPhone: string;
+    discount: number;
+    total: number;
+    isAutoSave: boolean;
+  }) => {
+    const task = saveChainRef.current.then(async () => {
+      // Never allow a queued auto-save to overwrite an active checkout or an already-closed modal
+      if (
+        snapshot.isAutoSave &&
+        (isCheckingOutRef.current || selectedTableRef.current !== snapshot.tableNumber)
+      ) {
+        return;
+      }
+
+      try {
+        const tableQuery = query(
+          collection(db, "orders"),
+          where("type", "==", "mesa"),
+          where("status", "==", "open"),
+          where("tableNumber", "==", snapshot.tableNumber)
+        );
+        const querySnapshot = await getDocs(tableQuery);
+        const primaryDoc = !querySnapshot.empty ? querySnapshot.docs[0] : null;
+        const existingOrder = primaryDoc
+          ? ({ id: primaryDoc.id, ...primaryDoc.data() } as Order)
+          : null;
+
+        const orderData: any = {
+          type: "mesa",
+          status: "open",
+          tableNumber: snapshot.tableNumber,
+          customerName: snapshot.customerName,
+          customerPhone: snapshot.customerPhone,
+          observations: snapshot.observations,
+          discount: snapshot.discount,
+          items: snapshot.cart.map((item) => ({
+            productId: item.id || "unknown",
+            name: item.name || "Produto",
+            price: parsedPrice(item.price),
+            quantity: Number(item.quantity) || 1,
+            unit: item.unit || "unidade",
+            observation: item.observation || "",
+            productionStatus: item.productionStatus || "pending",
+          })),
+          total: snapshot.total,
+          createdAt:
+            typeof existingOrder?.createdAt === "string" &&
+            existingOrder.createdAt.includes("T")
+              ? existingOrder.createdAt
+              : new Date().toISOString(),
+        };
+
+        if (existingOrder) {
+          if (snapshot.cart.length === 0) {
+            await updateDoc(doc(db, "orders", existingOrder.id), {
+              status: "closed",
+              total: 0,
+              discount: 0,
+              items: [],
+            });
+          } else {
+            await updateDoc(doc(db, "orders", existingOrder.id), {
+              items: orderData.items,
+              total: orderData.total,
+              discount: orderData.discount,
+              customerName: orderData.customerName,
+              customerPhone: orderData.customerPhone,
+              observations: orderData.observations,
+            });
+          }
+
+          // Clean up any stray duplicate open documents for the same table
+          if (querySnapshot.docs.length > 1) {
+            for (const extraDoc of querySnapshot.docs.slice(1)) {
+              try {
+                await deleteDoc(doc(db, "orders", extraDoc.id));
+              } catch (cleanupErr) {
+                console.warn("Could not clean duplicate open table doc:", cleanupErr);
+              }
+            }
+          }
+        } else if (snapshot.cart.length > 0) {
+          await addDoc(collection(db, "orders"), orderData);
+        }
+
+        hasUnsavedChangesRef.current = false;
+      } catch (error: any) {
+        if (!snapshot.isAutoSave) {
+          alert(
+            "Erro ao salvar mesa: " +
+              (error.message || "Verifique os dados e tente novamente."),
+          );
+        }
+        handleFirestoreError(error, OperationType.WRITE, "orders");
+      }
+    });
+
+    // Keep the chain alive even if an individual save rejects
+    saveChainRef.current = task.catch(() => {});
+    return task;
+  };
+
   const handleSaveTable = async (isAutoSave = false) => {
     if (!selectedTable) return;
+    if (isAutoSave && isCheckingOutRef.current) return;
 
-    // Capture state to save before we potentially clear it
     const currentTableNumber = selectedTable;
     const currentCart = [...cart];
     const currentObservations = observations || "";
     const currentCustomerName = customerName || "";
     const currentCustomerPhone = customerPhone || "";
+    const currentDiscount = Number(discount) || 0;
     const currentTotal = Number(total) || 0;
 
     if (!isAutoSave) {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
       if (tablePrintKitchenOnly && currentCart.length > 0) {
         const newlyLaunched = getNewlyLaunchedItems(currentCart);
         if (newlyLaunched.length > 0) {
@@ -522,122 +663,70 @@ export default function Mesas() {
       }
 
       // Optimistic update
-      setOpenTables(prev => {
-        const index = prev.findIndex(t => t.tableNumber === currentTableNumber);
-        if (index >= 0) {
-          if (currentCart.length === 0) {
-             return prev.filter(t => t.tableNumber !== currentTableNumber);
-          }
-          const updated = [...prev];
-          updated[index] = {
-             ...updated[index],
-             items: currentCart,
-             total: currentTotal,
-             customerName: currentCustomerName,
-             customerPhone: currentCustomerPhone,
-             observations: currentObservations
-          };
-          return updated;
-        } else {
-          return [...prev, {
-             id: 'temp-' + Date.now(),
-             type: "mesa",
-             status: "open",
-             tableNumber: currentTableNumber,
-             items: currentCart,
-             total: currentTotal,
-             customerName: currentCustomerName,
-             customerPhone: currentCustomerPhone,
-             observations: currentObservations,
-             createdAt: new Date().toISOString()
-          }];
-        }
-      });
-      closeTableModal();
-    }
-
-    if (isSavingRef.current) return;
-    isSavingRef.current = true;
-
-    try {
-      const tableQuery = query(
-        collection(db, "orders"),
-        where("type", "==", "mesa"),
-        where("status", "==", "open"),
-        where("tableNumber", "==", currentTableNumber)
-      );
-      const querySnapshot = await getDocs(tableQuery);
-      const existingOrder = !querySnapshot.empty ? { id: querySnapshot.docs[0].id, ...querySnapshot.docs[0].data() } as Order : null;
-
-      const orderData: any = {
-        type: "mesa",
-        status: "open",
-        tableNumber: currentTableNumber,
-        customerName: currentCustomerName,
-        customerPhone: currentCustomerPhone,
-        observations: currentObservations,
-        items: currentCart.map((item) => ({
-          productId: item.id || "unknown",
-          name: item.name || "Produto",
-          price: parsedPrice(item.price),
-          quantity: Number(item.quantity) || 1,
-          unit: item.unit || "unidade",
-          observation: item.observation || "",
-          productionStatus: item.productionStatus || "pending",
-        })),
-        total: currentTotal,
-        createdAt:
-          typeof existingOrder?.createdAt === "string" &&
-          existingOrder.createdAt.includes("T")
-            ? existingOrder.createdAt
-            : new Date().toISOString(),
-      };
-
-      if (existingOrder) {
+      setOpenTables((prev) => {
+        const others = prev.filter((t) => t.tableNumber !== currentTableNumber);
         if (currentCart.length === 0) {
-          // If cart is empty, close it with 0 total
-          await updateDoc(doc(db, "orders", existingOrder.id), {
-            status: "closed",
-            total: 0,
-            items: [],
-          });
-        } else {
-          await updateDoc(doc(db, "orders", existingOrder.id), {
-            items: orderData.items,
-            total: orderData.total,
-            customerName: orderData.customerName,
-            customerPhone: orderData.customerPhone,
-            observations: orderData.observations,
-          });
+          return others;
         }
-      } else {
-        if (currentCart.length > 0) {
-          await addDoc(collection(db, "orders"), orderData);
-        }
-      }
-    } catch (error: any) {
-      if (!isAutoSave) {
-        alert(
-          "Erro ao salvar mesa: " +
-            (error.message || "Verifique os dados e tente novamente."),
-        );
-      }
-      handleFirestoreError(error, OperationType.WRITE, "orders");
-    } finally {
-      isSavingRef.current = false;
+        const existing = prev.find((t) => t.tableNumber === currentTableNumber);
+        return [
+          ...others,
+          {
+            id: existing?.id || "temp-" + Date.now(),
+            type: "mesa",
+            status: "open",
+            tableNumber: currentTableNumber,
+            items: currentCart,
+            total: currentTotal,
+            discount: currentDiscount,
+            customerName: currentCustomerName,
+            customerPhone: currentCustomerPhone,
+            observations: currentObservations,
+            createdAt: existing?.createdAt || new Date().toISOString(),
+          },
+        ];
+      });
+      hasUnsavedChangesRef.current = false;
+      resetModalState();
     }
+
+    await enqueueTableSave({
+      tableNumber: currentTableNumber,
+      cart: currentCart,
+      observations: currentObservations,
+      customerName: currentCustomerName,
+      customerPhone: currentCustomerPhone,
+      discount: currentDiscount,
+      total: currentTotal,
+      isAutoSave,
+    });
   };
 
   React.useEffect(() => {
-    if (selectedTable === null) return;
-    
-    // Auto save whenever cart, customer name, customer phone or observations change
-    const debounceSave = setTimeout(() => {
+    if (selectedTable === null || isCheckingOutRef.current) return;
+
+    if (isInitialOpenRef.current) {
+      isInitialOpenRef.current = false;
+      return;
+    }
+
+    hasUnsavedChangesRef.current = true;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
       handleSaveTable(true);
     }, 500);
 
-    return () => clearTimeout(debounceSave);
-  }, [cart, customerName, customerPhone, observations, selectedTable]);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [cart, customerName, customerPhone, observations, discount, selectedTable]);
 
   const openAddTableModal = () => {
     const nextNum = tables.length > 0 ? Math.max(...tables.map((t) => t.number)) + 1 : 21;
@@ -715,6 +804,10 @@ export default function Mesas() {
     });
 
     msg += `----------------------------------\n`;
+    if (Number(discount) > 0) {
+      msg += `*Subtotal:* R$ ${subtotal.toFixed(2).replace(".", ",")}\n`;
+      msg += `*Desconto:* - R$ ${Number(discount).toFixed(2).replace(".", ",")}\n`;
+    }
     msg += `*TOTAL: R$ ${total.toFixed(2).replace(".", ",")}*\n\n`;
     msg += `Agradecemos a preferência! 🙏`;
 
@@ -1212,7 +1305,7 @@ export default function Mesas() {
       alert("Abra o caixa primeiro!");
       return;
     }
-    if (!selectedTable || cart.length === 0 || isProcessing) return;
+    if (!selectedTable || cart.length === 0 || isProcessing || isCheckingOutRef.current) return;
 
     if (paymentMethod === "fiado" && !customerName.trim()) {
       alert("O nome do cliente é obrigatório para transferir para Fiado!");
@@ -1235,25 +1328,48 @@ export default function Mesas() {
       if (pixVal > 0) finalSplitPayments.push({ method: "pix", amount: pixVal });
     }
 
+    // Cancel any pending auto-save and block new auto-saves during checkout
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    isCheckingOutRef.current = true;
     setIsProcessing(true);
+
+    // Capture current checkout values synchronously before awaiting async calls
+    const checkoutTable = selectedTable;
+    const checkoutCart = [...cart];
+    const checkoutTotal = Number(total) || 0;
+    const checkoutDiscount = Number(discount) || 0;
+    const checkoutCustomerName = customerName || "";
+    const checkoutCustomerPhone = customerPhone || "";
+    const checkoutObservations = observations || "";
+    const checkoutPaymentMethod = paymentMethod;
+    const sessionId = currentSession.id;
+
     try {
+      // Wait for any in-flight save to finish before reading/updating Firestore
+      await saveChainRef.current;
+
       const tableQuery = query(
         collection(db, "orders"),
         where("type", "==", "mesa"),
         where("status", "==", "open"),
-        where("tableNumber", "==", selectedTable)
+        where("tableNumber", "==", checkoutTable)
       );
       const querySnapshot = await getDocs(tableQuery);
-      const existingOrder = !querySnapshot.empty ? { id: querySnapshot.docs[0].id, ...querySnapshot.docs[0].data() } as Order : null;
+      const primaryDoc = !querySnapshot.empty ? querySnapshot.docs[0] : null;
+      const existingOrder = primaryDoc ? ({ id: primaryDoc.id, ...primaryDoc.data() } as Order) : null;
 
-      const isFiado = paymentMethod === "fiado";
+      const isFiado = checkoutPaymentMethod === "fiado";
 
       const orderUpdatePayload: any = {
         type: isFiado ? "fiado" : "mesa",
         status: isFiado ? "open" : "closed",
-        tableNumber: selectedTable,
-        observations: observations || "",
-        items: cart.map((item) => ({
+        tableNumber: checkoutTable,
+        observations: checkoutObservations,
+        customerPhone: checkoutCustomerPhone,
+        items: checkoutCart.map((item) => ({
           productId: item.id || "unknown",
           name: item.name || "Produto",
           price: parsedPrice(item.price),
@@ -1262,35 +1378,41 @@ export default function Mesas() {
           observation: item.observation || "",
           productionStatus: item.productionStatus || "pending",
         })),
-        total: Number(total) || 0,
-        discount: Number(discount) || 0,
+        total: checkoutTotal,
+        discount: checkoutDiscount,
         createdAt:
           typeof existingOrder?.createdAt === "string" &&
           existingOrder.createdAt.includes("T")
             ? existingOrder.createdAt
             : new Date().toISOString(),
-        cashierId: currentSession.id || "unknown",
+        cashierId: sessionId || "unknown",
       };
 
-      if (customerName || isFiado) {
-        orderUpdatePayload.customerName = customerName || "Cliente Fiado";
-      }
-
-      if (customerPhone) {
-        orderUpdatePayload.customerPhone = customerPhone;
+      if (checkoutCustomerName || isFiado) {
+        orderUpdatePayload.customerName = checkoutCustomerName || "Cliente Fiado";
       }
 
       if (!isFiado) {
-        orderUpdatePayload.paymentMethod = paymentMethod;
+        orderUpdatePayload.paymentMethod = checkoutPaymentMethod;
         orderUpdatePayload.splitPayments = finalSplitPayments || [];
         orderUpdatePayload.closedAt = new Date().toISOString();
-        orderUpdatePayload.password = existingOrder?.password || await getNextPassword(currentSession.id);
+        orderUpdatePayload.password = existingOrder?.password || await getNextPassword(sessionId);
       }
 
       const orderData = orderUpdatePayload;
 
       if (existingOrder) {
         await updateDoc(doc(db, "orders", existingOrder.id), orderData);
+        // Clean up any stray duplicate open docs for this table so none remain orphaned
+        if (querySnapshot.docs.length > 1) {
+          for (const extraDoc of querySnapshot.docs.slice(1)) {
+            try {
+              await deleteDoc(doc(db, "orders", extraDoc.id));
+            } catch (cleanupErr) {
+              console.warn("Could not clean duplicate table doc during checkout:", cleanupErr);
+            }
+          }
+        }
       } else {
         await addDoc(collection(db, "orders"), {
           ...orderData,
@@ -1298,12 +1420,13 @@ export default function Mesas() {
         });
       }
 
-      closeTableModal();
+      hasUnsavedChangesRef.current = false;
+      resetModalState();
 
       // Update cashier session total only if not fiado
       if (!isFiado) {
-        await updateDoc(doc(db, "cashierSessions", currentSession.id), {
-          totalSales: increment(Number(total) || 0),
+        await updateDoc(doc(db, "cashierSessions", sessionId), {
+          totalSales: increment(checkoutTotal),
         });
         handlePrint(orderData);
         navigate("/balcao");
@@ -1317,6 +1440,7 @@ export default function Mesas() {
       );
       handleFirestoreError(error, OperationType.WRITE, "orders");
     } finally {
+      isCheckingOutRef.current = false;
       setIsProcessing(false);
     }
   };

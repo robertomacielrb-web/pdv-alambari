@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { collection, query, where, getDocs, orderBy } from "firebase/firestore";
-import { db } from "../firebase";
+import { db, handleFirestoreError, OperationType } from "../firebase";
 import {
   BarChart,
   Bar,
@@ -113,6 +113,7 @@ export default function Relatorios() {
         setProducts(prodMap);
       } catch (err) {
         console.error("Error fetching products:", err);
+        handleFirestoreError(err, OperationType.GET, "products");
       }
     };
     fetchProducts();
@@ -131,7 +132,7 @@ export default function Relatorios() {
 
         let fetchedOrders: Order[] = [];
         const start = new Date(`${startDate}T${startTime}:00`);
-        const end = new Date(`${endDate}T${endTime}:59`);
+        const end = new Date(`${endDate}T${endTime}:59.999`);
 
         ordersSnap.forEach((doc) => {
           const data = doc.data() as any;
@@ -141,9 +142,10 @@ export default function Relatorios() {
               fetchedOrders.push({
                 id: doc.id,
                 status: data.status,
-                items: data.items,
-                total: data.total,
+                items: data.items || [],
+                total: Number(data.total) || 0,
                 paymentMethod: data.paymentMethod,
+                splitPayments: data.splitPayments || [],
                 createdAt: data.createdAt,
                 closedAt: data.closedAt,
                 type: data.type,
@@ -167,8 +169,8 @@ export default function Relatorios() {
               status: data.status,
               openedAt: data.openedAt,
               closedAt: data.closedAt,
-              initialBalance: data.initialBalance,
-              totalSales: data.totalSales,
+              initialBalance: Number(data.initialBalance) || 0,
+              totalSales: Number(data.totalSales) || 0,
             });
           }
         });
@@ -180,6 +182,7 @@ export default function Relatorios() {
         );
       } catch (error) {
         console.error("Error fetching reports:", error);
+        handleFirestoreError(error, OperationType.GET, "orders");
       } finally {
         setLoading(false);
       }
@@ -245,9 +248,9 @@ export default function Relatorios() {
   const salesByCategory = useMemo(() => {
     const map: Record<string, number> = {};
     orders.forEach((o) => {
-      o.items.forEach((item) => {
+      (o.items || []).forEach((item) => {
         const cat = products[item.productId] || "Desconhecida";
-        map[cat] = (map[cat] || 0) + item.price * item.quantity;
+        map[cat] = (map[cat] || 0) + (Number(item.price) || 0) * (Number(item.quantity) || 1);
       });
     });
     return Object.entries(map)
@@ -294,19 +297,21 @@ export default function Relatorios() {
   const salesByProduct = useMemo(() => {
     const map: Record<string, { name: string, quantity: number, total: number }> = {};
     orders.forEach(o => {
-      o.items.forEach(item => {
+      (o.items || []).forEach(item => {
         const key = item.productId || item.name;
+        const qty = Number(item.quantity) || 0;
+        const price = Number(item.price) || 0;
         if (!map[key]) {
           map[key] = { name: item.name, quantity: 0, total: 0 };
         }
-        map[key].quantity += item.quantity;
-        map[key].total += (item.price * item.quantity);
+        map[key].quantity += qty;
+        map[key].total += price * qty;
       });
     });
     return Object.values(map).sort((a, b) => b.quantity - a.quantity);
   }, [orders]);
 
-  const totalRevenue = orders.reduce((acc, o) => acc + o.total, 0);
+  const totalRevenue = orders.reduce((acc, o) => acc + (Number(o.total) || 0), 0);
 
   const handleExportCSV = () => {
     let csv = "Data,Pedidos,Valor Total,Dinheiro,Cartão,PIX,Outros,Ticket Medio\n";

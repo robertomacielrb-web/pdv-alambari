@@ -455,7 +455,7 @@ export default function Balcao() {
             <span>TOTAL:</span>
             <span>R$ ${order.total.toFixed(2).replace(".", ",")}</span>
           </div>
-          <p style="margin: 5px 0;">Pagamento: ${order.paymentMethod.toUpperCase()}</p>
+          <p style="margin: 5px 0;">Pagamento: ${(order.splitPayments && order.splitPayments.length > 0) ? order.splitPayments.map((sp: any) => `${sp.method.toUpperCase()} (R$ ${Number(sp.amount).toFixed(2).replace(".", ",")})`).join(" + ") : (order.paymentMethod || "").toUpperCase()}</p>
           <div class="footer">
             <p>Obrigado pela preferência!</p>
           </div>
@@ -530,6 +530,7 @@ export default function Balcao() {
           name: item.name || "Produto",
           price: parsedPrice(item.price),
           quantity: Number(item.quantity) || 1,
+          unit: item.unit || "unidade",
           observation: item.observation || "",
           productionStatus: "pending",
         })),

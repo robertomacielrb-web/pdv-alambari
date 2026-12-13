@@ -88,41 +88,49 @@ export default function ERP() {
 
   useEffect(() => {
     // Products
-    const unsubProducts = onSnapshot(collection(db, "products"), (snapshot) => {
-      const list: Product[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data();
-        list.push({
-          id: d.id,
-          name: data.name || "Sem Nome",
-          price: parsePrice(data.price),
-          wholesalePrice: data.wholesalePrice !== undefined && data.wholesalePrice !== null ? parsePrice(data.wholesalePrice) : undefined,
-          category: data.category ? String(data.category).trim() : "Geral",
-          unit: data.unit || 'unidade',
-          stock: data.stock !== undefined ? Number(data.stock) : undefined,
-          erpOnly: data.erpOnly,
+    const unsubProducts = onSnapshot(
+      collection(db, "products"),
+      (snapshot) => {
+        const list: Product[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data();
+          list.push({
+            id: d.id,
+            name: data.name || "Sem Nome",
+            price: parsePrice(data.price),
+            wholesalePrice: data.wholesalePrice !== undefined && data.wholesalePrice !== null ? parsePrice(data.wholesalePrice) : undefined,
+            category: data.category ? String(data.category).trim() : "Geral",
+            unit: data.unit || 'unidade',
+            stock: data.stock !== undefined ? Number(data.stock) : undefined,
+            erpOnly: data.erpOnly,
+          });
         });
-      });
-      setProducts(list);
-    });
+        setProducts(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "products")
+    );
 
     // Customers
-    const unsubCustomers = onSnapshot(collection(db, "erp_customers"), (snapshot) => {
-      const list: Customer[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data();
-        list.push({
-          id: d.id,
-          name: data.name || "",
-          document: data.document || "",
-          phone: data.phone || "",
-          address: data.address || "",
-          createdAt: data.createdAt || "",
+    const unsubCustomers = onSnapshot(
+      collection(db, "erp_customers"),
+      (snapshot) => {
+        const list: Customer[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data();
+          list.push({
+            id: d.id,
+            name: data.name || "",
+            document: data.document || "",
+            phone: data.phone || "",
+            address: data.address || "",
+            createdAt: data.createdAt || "",
+          });
         });
-      });
-      list.sort((a, b) => a.name.localeCompare(b.name));
-      setCustomers(list);
-    });
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setCustomers(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "erp_customers")
+    );
 
     // Cashier Session
     const unsubSession = onSnapshot(
@@ -133,7 +141,8 @@ export default function ERP() {
         } else {
           setCurrentSession(null);
         }
-      }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "cashierSessions")
     );
 
     // Open Orders Count
@@ -141,7 +150,8 @@ export default function ERP() {
       query(collection(db, "orders"), where("type", "==", "atacado"), where("status", "==", "open")),
       (snapshot) => {
         setOpenOrdersCount(snapshot.size);
-      }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "orders")
     );
 
     return () => {
@@ -1498,7 +1508,8 @@ function ERPVendasAberto({ currentSession }: { currentSession: CashierSession | 
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setOrders(sorted);
-      }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "orders")
     );
     return () => unsub();
   }, [viewMode]);
@@ -1567,6 +1578,12 @@ function ERPVendasAberto({ currentSession }: { currentSession: CashierSession | 
             <span>TOTAL:</span>
             <span>R$ ${Number(order.total || 0).toFixed(2).replace('.', ',')}</span>
           </div>
+          <script>
+            setTimeout(() => {
+              window.print();
+              setTimeout(() => { window.close(); }, 500);
+            }, 300);
+          </script>
         </body>
       </html>
     `;
@@ -1792,7 +1809,7 @@ function ERPVendasAberto({ currentSession }: { currentSession: CashierSession | 
 
             <div className="space-y-2">
               <label className="text-xs font-bold text-gray-500 uppercase block">Forma de Pagamento</label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   type="button"
                   onClick={() => setPaymentMethod("dinheiro")}
@@ -1820,7 +1837,59 @@ function ERPVendasAberto({ currentSession }: { currentSession: CashierSession | 
                 >
                   <QrCode className="w-4 h-4 mb-1" /> PIX
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("multiplo")}
+                  className={`p-2.5 rounded-xl border-2 font-bold text-xs flex flex-col items-center cursor-pointer ${
+                    paymentMethod === "multiplo" ? "bg-teal-50 border-teal-500 text-teal-700" : "bg-white border-gray-200"
+                  }`}
+                >
+                  <Wallet className="w-4 h-4 mb-1" /> Múltiplo
+                </button>
               </div>
+
+              {paymentMethod === "multiplo" && (
+                <div className="p-3 border border-teal-200 bg-teal-50/70 rounded-xl space-y-2 mt-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <span className="text-[11px] font-bold text-gray-600 block mb-0.5">Dinheiro</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={splitPayments.dinheiro}
+                        onChange={(e) => setSplitPayments({ ...splitPayments, dinheiro: e.target.value })}
+                        placeholder="0,00"
+                        className="w-full bg-white border border-gray-300 rounded-lg p-1.5 text-xs font-bold outline-none focus:border-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-gray-600 block mb-0.5">Cartão</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={splitPayments.cartao}
+                        onChange={(e) => setSplitPayments({ ...splitPayments, cartao: e.target.value })}
+                        placeholder="0,00"
+                        className="w-full bg-white border border-gray-300 rounded-lg p-1.5 text-xs font-bold outline-none focus:border-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-gray-600 block mb-0.5">PIX</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={splitPayments.pix}
+                        onChange={(e) => setSplitPayments({ ...splitPayments, pix: e.target.value })}
+                        placeholder="0,00"
+                        className="w-full bg-white border border-gray-300 rounded-lg p-1.5 text-xs font-bold outline-none focus:border-teal-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex gap-2 pt-2">
